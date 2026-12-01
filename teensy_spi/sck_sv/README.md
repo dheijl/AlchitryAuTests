@@ -56,14 +56,14 @@ as CS goes low.
 
 ## Files
 
-| File                      |                                                                      |
-| ------------------------- | -------------------------------------------------------------------- |
-| `src/spi_peripheral.sv`   | SCK-domain shift logic                                               |
-| `src/spi_buffer.sv`       | 100 MHz side: transmit FIFO, clock domain crossing, double tx buffer |
-| `src/alchitry_top.sv`     | top level; SCK goes through a BUFR (regional clock buffer)           |
-| `src/fifo.sv`, `src/simple_dual_port_ram.sv`, `src/uart_*.sv`, `src/reset_conditioner.sv` | Alchitry library components (MIT), converted to SystemVerilog |
-| `constraint/alchitry.xdc` | pins, SCK clock, SPI I/O delays, clock crossing                      |
-| `sim/tb_spi_buffer.sv`    | testbench for `spi_buffer`: mode 1 controller, 2 ns wire delays      |
+| File                                                                                      |                                                                      |
+| ----------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| `src/spi_peripheral.sv`                                                                   | SCK-domain shift logic                                               |
+| `src/spi_buffer.sv`                                                                       | 100 MHz side: transmit FIFO, clock domain crossing, double tx buffer |
+| `src/alchitry_top.sv`                                                                     | top level; SCK goes through a BUFR (regional clock buffer)           |
+| `src/fifo.sv`, `src/simple_dual_port_ram.sv`, `src/uart_*.sv`, `src/reset_conditioner.sv` | Alchitry library components (MIT), converted to SystemVerilog        |
+| `constraint/alchitry.xdc`                                                                 | pins, SCK clock, SPI I/O delays, clock crossing                      |
+| `sim/tb_spi_buffer.sv`                                                                    | testbench for `spi_buffer`: mode 1 controller, 2 ns wire delays      |
 
 ## Build and simulate
 
@@ -129,7 +129,9 @@ and timing paths are in [`docs/timing.md`](docs/timing.md).
 - These are slow-corner (worst case) numbers; a board at room temperature is
   usually noticeably faster.
 
-<img width="1000" height="870" alt="timing" src="https://github.com/user-attachments/assets/83b548de-e68a-438a-ba10-2230eb690b01" />
+<img width="1000" height="870" alt="timing" src="https://github.com/dheijl/AlchitryAuTests/tree/main/teensy_spi/sck_sv/docs/timing.png" />
+
+<img width="1110" height="836" alt="timing" src="https://github.com/dheijl/AlchitryAuTests/tree/main/teensy_spi/sck_sv/docs/spi_waveform.png" />
 
 ## Hardware setup
 
@@ -161,14 +163,14 @@ set in the Teensy sketch (`SPISettings` in `src/main.cpp`).
 Tested on the Au with the Teensy (Teensy_SPI sketch), jumper wires between
 the boards, `serial_test.py --length 196` (full 196-byte transfers):
 
-| SCK requested | SCK actual | Test                         | Result                                   |
-| ------------- | ---------- | ---------------------------- | ---------------------------------------- |
-| 50 MHz        | 48 MHz     | `-n 1000 --teensy auto` (+ MISO) | 1000/1000 OK                         |
-| 75 MHz        | 60 MHz     | `-n 1000` (echo + MOSI)      | 1000/1000 OK                             |
-| 75 MHz        | 60 MHz     | `-n 1000 --teensy auto` (+ MISO) | 1000/1000 OK                         |
-| 79 MHz        | 60 MHz     | `-n 1000 --teensy auto` (+ MISO) | 1000/1000 OK                         |
-| 80 MHz        | 80 MHz     | `-n 1000 --teensy auto` (+ MISO) | 0/1000 OK: every line fails          |
-| 100 MHz       | 120 MHz    | `-n 1000 --teensy auto`      | fails on the first line: MOSI byte 0 wrong (`7f` instead of `74`), no `RX:` line from the Teensy |
+| SCK requested | SCK actual | Test                             | Result                                                                                           |
+| ------------- | ---------- | -------------------------------- | ------------------------------------------------------------------------------------------------ |
+| 50 MHz        | 48 MHz     | `-n 1000 --teensy auto` (+ MISO) | 1000/1000 OK                                                                                     |
+| 75 MHz        | 60 MHz     | `-n 1000` (echo + MOSI)          | 1000/1000 OK                                                                                     |
+| 75 MHz        | 60 MHz     | `-n 1000 --teensy auto` (+ MISO) | 1000/1000 OK                                                                                     |
+| 79 MHz        | 60 MHz     | `-n 1000 --teensy auto` (+ MISO) | 1000/1000 OK                                                                                     |
+| 80 MHz        | 80 MHz     | `-n 1000 --teensy auto` (+ MISO) | 0/1000 OK: every line fails                                                                      |
+| 100 MHz       | 120 MHz    | `-n 1000 --teensy auto`          | fails on the first line: MOSI byte 0 wrong (`7f` instead of `74`), no `RX:` line from the Teensy |
 
 The Teensy can't produce every SCK rate. Its SPI peripheral clock is
 720 MHz / 3 = 240 MHz, and SCK is that divided by a whole number of 2 or
@@ -224,5 +226,3 @@ It loads the Vivado bitstream onto the Au using the Alchitry Labs command-line l
 ## the actual hardware:
 
 <img width="3896" height="2112" alt="20261128_162450" src="https://github.com/user-attachments/assets/2172efb1-71eb-4e3e-afa4-31d4eeabf004" />
-
-
