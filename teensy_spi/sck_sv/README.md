@@ -129,9 +129,9 @@ and timing paths are in [`docs/timing.md`](docs/timing.md).
 - These are slow-corner (worst case) numbers; a board at room temperature is
   usually noticeably faster.
 
-<img width="1000" height="870" alt="timing" src="https://github.com/dheijl/AlchitryAuTests/tree/main/teensy_spi/sck_sv/docs/timing.png" />
+![timing](docs/timing.png)
 
-<img width="1110" height="836" alt="timing" src="https://github.com/dheijl/AlchitryAuTests/tree/main/teensy_spi/sck_sv/docs/spi_waveform.png" />
+![SPI waveform](docs/spi_waveform.png)
 
 ## Hardware setup
 
@@ -140,7 +140,7 @@ The Au is the SPI peripheral, a Teensy 4.1 running
 controller, on its SPI1 port (pins in the table under
 [Wiring change](#wiring-change), plus GND). The PC talks to both over USB:
 
-```
+```text
 PC ──USB serial (1 Mbaud)──> Au ──SPI (mode 1)──> Teensy 4.1 ──USB serial──> PC
                              <──────────────────                (TX:/RX: debug)
 ```
@@ -208,7 +208,7 @@ SPI FIFO that spoil the next run.
   sends 0xFF. A transfer that stops mid-byte doesn't use up that byte.
 - LED 6 no longer shows SCK, because SCK is now a clock net.
 
-## notes on flashing (flash.sh):
+## Notes on flashing (flash.sh)
 
 It loads the Vivado bitstream onto the Au using the Alchitry Labs command-line loader (`/usr/bin/alchitry load`). The script exits with a "build first" message when there's no bitstream.
 
@@ -223,6 +223,6 @@ It loads the Vivado bitstream onto the Au using the Alchitry Labs command-line l
 - **Bin file:** `build.tcl` already tells Vivado to write a `.bin` file, which is the format the loader uses, so the build doesn't need any changes.
 - **Warnings:** the loader prints a few Java `WARNING: ... restricted method` lines every time it runs. They don't mean anything is wrong.
 
-## the actual hardware:
+## The actual hardware
 
-<img width="3896" height="2112" alt="20261128_162450" src="https://github.com/user-attachments/assets/2172efb1-71eb-4e3e-afa4-31d4eeabf004" />
+![Au and Teensy hardware setup](https://github.com/user-attachments/assets/2172efb1-71eb-4e3e-afa4-31d4eeabf004)
