@@ -128,6 +128,7 @@ and timing paths are in [`docs/timing.md`](docs/timing.md).
   assumed 3 ns for controller setup plus wires.
 - These are slow-corner (worst case) numbers; a board at room temperature is
   usually noticeably faster.
+- below are diagrams showing the timing and the SPI waveforms:
 
 ![timing](docs/timing.png)
 
