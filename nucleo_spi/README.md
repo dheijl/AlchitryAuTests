@@ -24,14 +24,14 @@ Plan:
 The Nucleo uses **SPI1** on the Arduino (Zio) header CN7, which ST labels
 "SPI_A". CS and DRQ are plain GPIOs (software CS, DRQ is polled).
 
-| Signal | Au Br pin | Nucleo pin | Zio name | CN7 pin |
-| ------ | --------- | ---------- | -------- | ------- |
-| cs     | A2        | PD14       | D10      | 16      |
-| sck    | C45       | PA5        | D13      | 10      |
-| miso   | A9        | PA6        | D12      | 12      |
-| mosi   | A6        | PB5        | D11      | 14      |
-| drq    | A8        | PD15       | D9       | 18      |
-| GND    | GND       | GND        |          | 8       |
+| Signal | Au Br pin | Nucleo pin | Zio name | CN7 pin | color    |
+| ------ | --------- | ---------- | -------- | ------- | -------- |
+| cs     | A2        | PD14       | D10      | 16      | (yellow) |
+| sck    | C45       | PA5        | D13      | 10      | (orange) |
+| miso   | A9        | PA6        | D12      | 12      | (red)    |
+| mosi   | A6        | PB5        | D11      | 14      | (brown)  |
+| drq    | A8        | PD15       | D9       | 18      | (black)  |
+| GND    | GND       | GND        |          | 8       | (green)  |
 
 - SPI1 pins are AF5: PA5 = SPI1_SCK, PA6 = SPI1_MISO, PB5 = SPI1_MOSI.
 - D11 is PB5 with the default solder bridges (SB35 on, SB33 off). PA7 is
