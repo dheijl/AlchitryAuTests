@@ -46,3 +46,38 @@ can come from a PLL output (PLL1Q, PLL2P or PLL3P), so rates like 64, 70 or
 75 MHz are possible by changing the PLL instead of the divider. That makes it
 possible to find where between 60 and 80 MHz the MISO limit really is. Check
 the H723 datasheet for the highest SPI1 SCK the chip supports.
+
+## Hardware test results (sck_sv)
+
+Au with the Nucleo running Nucleo_SPI, jumper wires between the boards,
+`serial_test.py --nucleo auto` (echo, MOSI and MISO checked) with the default
+64-byte lines, SCK set with the `f<MHz>` command:
+
+| SCK    | Test                   | Result                                                                  |
+| ------ | ---------------------- | ----------------------------------------------------------------------- |
+| 80 MHz | `-n 256`               | 256/256 OK                                                              |
+| 88 MHz | `-n 256`               | 256/256 OK                                                              |
+| 88 MHz | `-n 1000`              | 1000/1000 OK                                                            |
+| 88 MHz | `-n 1000 --length 192` | 1000/1000 OK                                                            |
+| 89 MHz | `-n 256`               | 252/256 OK, 4 MISO errors                                               |
+| 90 MHz | `-n 256`               | every line fails on MISO, at a different byte each time (20, 28, 50...) |
+
+Every transfer is 196 bytes. With 64-byte lines, MISO carries the line in
+the first 64 bytes and 0xFF filler after that. `--length 196` would put test
+data in every MISO byte.
+
+**88 MHz is the highest working rate**, against 60 MHz with the Teensy (80 MHz
+failed there). It's also above the ~79 MHz MISO limit from the slow-corner
+timing analysis, which is worst case; a board at room temperature is faster.
+
+The 4 errors at 89 MHz all have the same shape: bit 0 read as 1 instead of 0
+(`2b` for `2a`, `6b` for `6a`). In both bytes bit 1 is 1, so the Nucleo
+sampled bit 0 while MISO still had bit 1 on it. MISO is just too late. Both
+bytes end in the alternating pattern `...101010`, the fastest toggling on
+MISO, so the wiring probably makes the slowest edges worse.
+
+At 90 MHz it's MISO that fails, as the timing analysis predicts, and MOSI
+still works. The failures come at a different byte on each line rather than
+from the first byte. That means MISO arrives right at the edge of the
+Nucleo's sampling window, so bits are only sometimes too late. It doesn't
+look like a wiring or protocol fault.
