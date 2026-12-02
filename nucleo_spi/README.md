@@ -24,20 +24,19 @@ Plan:
 The Nucleo uses **SPI1** on the Arduino (Zio) header CN7, which ST labels
 "SPI_A". CS and DRQ are plain GPIOs (software CS, DRQ is polled).
 
-| Signal       | Au Br pin | Nucleo pin | Zio name | CN7 pin |
-| ------------ | --------- | ---------- | -------- | ------- |
-| cs           | A2        | PD14       | D10      | 16      |
-| sck          | C45       | PA5        | D13      | 10      |
-| miso         | A9        | PA6        | D12      | 12      |
-| mosi         | A6        | PB5        | D11      | 14      |
-| drq          | A8        | PD15       | D9       | 18      |
-| GND          | GND       | GND        |          | 8       |
+| Signal | Au Br pin | Nucleo pin | Zio name | CN7 pin |
+| ------ | --------- | ---------- | -------- | ------- |
+| cs     | A2        | PD14       | D10      | 16      |
+| sck    | C45       | PA5        | D13      | 10      |
+| miso   | A9        | PA6        | D12      | 12      |
+| mosi   | A6        | PB5        | D11      | 14      |
+| drq    | A8        | PD15       | D9       | 18      |
+| GND    | GND       | GND        |          | 8       |
 
 - SPI1 pins are AF5: PA5 = SPI1_SCK, PA6 = SPI1_MISO, PB5 = SPI1_MOSI.
 - D11 is PB5 with the default solder bridges (SB35 on, SB33 off). PA7 is
   used by Ethernet.
-- The CN7 pin numbers are from memory: check them against the board
-  silkscreen or UM2407 before wiring.
+- The CN7 pin numbers are verified against UM2407, see Nucleo-CN.png.
 - Both boards use 3.3 V I/O.
 
 ## SCK rate
