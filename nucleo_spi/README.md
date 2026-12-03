@@ -16,8 +16,9 @@ Plan:
    Teensy_SPI does: SPI mode 1, wait for DRQ, one 196-byte transfer sending
    the "quick brown fox" text, and print `TX: <hex>` / `RX: <hex>` lines at
    115200 baud. Send `f<MHz>` (e.g. `f75`) on its serial port to change SCK.
-2. **`sck_sv_ospi`** (later): octal SPI over the H723's OCTOSPI, see
-   [`../teensy_spi/OCTOSPI_H723_notes.md`](../teensy_spi/OCTOSPI_H723_notes.md).
+2. **Octal SPI** over the H723's OCTOSPI: moved to
+   [`../nucleo_ospi`](../nucleo_ospi) (plan in
+   [`../teensy_spi/OCTOSPI_H723_notes.md`](../teensy_spi/OCTOSPI_H723_notes.md)).
 
 ## Wiring (sck_sv)
 

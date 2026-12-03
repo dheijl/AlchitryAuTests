@@ -11,6 +11,9 @@
 */sck_sv/vivado/**
 */sck_sv/sim/work/**
 */sck_sv/.Xil/**
+nucleo_ospi/vivado/**
+nucleo_ospi/sim/work/**
+nucleo_ospi/.Xil/**
 
 # Alchitry Labs project lock files
 .*.lock
