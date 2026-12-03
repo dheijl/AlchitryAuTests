@@ -28,7 +28,7 @@ The Nucleo uses **SPI1** on the Arduino (Zio) header CN7, which ST labels
 | ------ | --------- | ---------- | -------- | ------- | -------- |
 | cs     | A2        | PD14       | D10      | 16      | (yellow) |
 | sck    | C45       | PA5        | D13      | 10      | (orange) |
-| miso   | A9        | PA6        | D12      | 12      | (red)    |
+| miso   | A9        | PA6        | D12      | 12      | (purple) |
 | mosi   | A6        | PB5        | D11      | 14      | (brown)  |
 | drq    | A8        | PD15       | D9       | 18      | (black)  |
 | GND    | GND       | GND        |          | 8       | (green)  |
