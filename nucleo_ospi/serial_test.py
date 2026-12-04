@@ -90,23 +90,22 @@ def read_exact(port, n, timeout):
 
 
 def read_mcu_line(port, prefix, timeout):
-    """Next line from the Nucleo starting with `prefix`, as bytes, or None.
-    An error line from the Nucleo ("... failed ...") also ends the wait,
-    with None; it is kept in read_mcu_line.error for the report."""
-    read_mcu_line.error = None
+    """Next line from the Nucleo starting with `prefix`: (bytes, None), or
+    (None, error). An error line from the Nucleo ("... failed ...") also ends
+    the wait; it is returned as the error, for the report. Otherwise the
+    error is None too (timeout or unreadable hex)."""
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         port.timeout = max(0.0, end - time.monotonic())
         line = port.readline().decode(errors="replace").strip()
         if "failed" in line.lower():
-            read_mcu_line.error = line
-            return None
+            return None, line
         if line.startswith(prefix):
             try:
-                return bytes.fromhex(line[len(prefix):].strip())
+                return bytes.fromhex(line[len(prefix):].strip()), None
             except ValueError:
-                return None
-    return None
+                return None, None
+    return None, None
 
 
 def first_diff(got, want, verbose=False):
@@ -255,9 +254,9 @@ def main():
 
             mosi_want = MCU_TX
             if mcu:
-                tx = read_mcu_line(mcu, "TX:", args.timeout)
+                tx, err = read_mcu_line(mcu, "TX:", args.timeout)
                 if tx is None:
-                    errors.append(f"Nucleo: {read_mcu_line.error}" if read_mcu_line.error
+                    errors.append(f"Nucleo: {err}" if err
                                   else "no 'TX:' line from the Nucleo")
                 else:
                     mosi_want = tx
@@ -267,9 +266,9 @@ def main():
                 errors.append("WRITE " + first_diff(mosi, mosi_want, args.verbose))
 
             if mcu:
-                miso = read_mcu_line(mcu, "RX:", args.timeout)
+                miso, err = read_mcu_line(mcu, "RX:", args.timeout)
                 if miso is None:
-                    errors.append(f"Nucleo: {read_mcu_line.error}" if read_mcu_line.error
+                    errors.append(f"Nucleo: {err}" if err
                                   else "no 'RX:' line from the Nucleo")
                 else:
                     miso_want = line + b"\xff" * (len(miso) - len(line))
