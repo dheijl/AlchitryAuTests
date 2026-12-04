@@ -18,7 +18,7 @@
 
  - [nucleo_spi](https://github.com/dheijl/AlchitryAuTests/tree/main/nucleo_spi): the same SPI tests with a NUCLEO-H723ZG as SPI controller ([Nucleo_SPI](https://github.com/dheijl/Nucleo_SPI) firmware), whose SPI clock can be set to any whole MHz. [sck_sv](https://github.com/dheijl/AlchitryAuTests/tree/main/nucleo_spi/sck_sv) is the Teensy sck_sv design with the same Au pins. Tested reliable on hardware at 88 MHz SPI speed in both directions.
 
- - [nucleo_ospi](https://github.com/dheijl/AlchitryAuTests/tree/main/nucleo_ospi): octal SPI (1, 4 or 8 data lines) between the AU and the NUCLEO-H723ZG's OCTOSPI ([Nucleo_OSPI](https://github.com/dheijl/Nucleo_OSPI) firmware). The I/O registers sit in the AU's I/O cells and are clocked by BUFIO. Includes a full-design simulation testbench and timing scripts. Timing analysis predicts about 97 MHz; not tested on hardware yet.
+ - [nucleo_ospi](https://github.com/dheijl/AlchitryAuTests/tree/main/nucleo_ospi): octal SPI (1, 4 or 8 data lines) between the AU and the NUCLEO-H723ZG's OCTOSPI ([Nucleo_OSPI](https://github.com/dheijl/Nucleo_OSPI) firmware). The I/O registers sit in the AU's I/O cells and are clocked by BUFIO. Includes a full-design simulation testbench and timing scripts. Tested reliable on hardware at 110 MHz on 8 lines (110 MB/s), with the Nucleo's delay block compensating one slow data line.
 
  - the other folders are just experiments to arrive at the above, like following the Lucid V2 tutorials.
 

@@ -44,7 +44,9 @@
 // c_(8+DUMMY+k) (no sample shift) or f_(8+DUMMY+k) (sample shift).
 //
 // NCS high asynchronously sets `fresh` and puts the data pins in high
-// impedance. Nothing else is reset by NCS: last_rd, last_wr and rx_count
+// impedance, but only once it has lasted (ncs_end below): the Au's own read
+// data couples glitches into NCS (IO2 and NCS are a differential pair on the
+// board), and a glitch must not switch the drivers off in mid-read. Nothing else is reset by NCS: last_rd, last_wr and rx_count
 // keep their values after the transaction, so the system side can read
 // them while NCS is high (CLK is stopped then, so they are stable).
 //
@@ -75,7 +77,8 @@ module ospi_peripheral #(
     // last transaction (SCK domain: use only while NCS is high)
     output logic       last_rd = 1'b0,  // it was a read
     output logic       last_wr = 1'b0,  // it was a write
-    output logic [8:0] rx_count = '0    // bytes written by it (0..256)
+    output logic [8:0] rx_count = '0,   // bytes written by it (0..256)
+    output logic       ncs_idle         // NCS high, filtered and synchronised to clk
 );
 
     if (DUMMY < 2 || DUMMY > 15)
@@ -97,6 +100,35 @@ module ospi_peripheral #(
         WR,         // write data
         SKIP        // unknown opcode: ignore the rest
     } phase_t;
+
+    // ------------------------------------------------------- NCS filter
+    // On hardware, 4..6 read data lines rising together (IO2 among them)
+    // put a short high glitch on NCS: IO2 (T7) and NCS (T8) are the two
+    // halves of pair L21, side by side on the board. Used directly, the
+    // glitch switched the drivers off for the rest of the read.
+    //
+    // ncs_hi: NCS synchronised to clk and high (or low) in two samples in a
+    // row, so glitches shorter than one clk period (10 ns) never get through.
+    // ncs_end = NCS AND ncs_hi:
+    //  - NCS falling releases it at once (the first CLK edge follows within
+    //    a CLK period, long before ncs_hi could follow),
+    //  - NCS rising asserts it 20..40 ns later; then CLK is stopped and the
+    //    Nucleo's next transaction is microseconds away,
+    //  - a glitch on NCS while ncs_hi is low does nothing.
+    (* ASYNC_REG = "TRUE" *) logic [1:0] ncs_sync = 2'b11;
+    logic ncs_hi = 1'b1;
+    logic ncs_end;
+
+    always_ff @(posedge clk) begin
+        ncs_sync <= {ncs_sync[0], ncs};
+        if (ncs_sync == 2'b11)
+            ncs_hi <= 1'b1;
+        else if (ncs_sync == 2'b00)
+            ncs_hi <= 1'b0;
+    end
+
+    assign ncs_end  = ncs && ncs_hi;
+    assign ncs_idle = ncs_hi;
 
     // --------------------------------------------------------------- clocks
     logic sck_io, sck_fab;
@@ -127,9 +159,9 @@ module ospi_peripheral #(
         io_q <= io_in;
 
     // The output and tristate registers of an I/O cell share one set/reset
-    // input, so both get the same asynchronous preset from NCS.
-    always_ff @(negedge sck_io or posedge ncs) begin
-        if (ncs) begin
+    // input, so both get the same asynchronous preset (filtered NCS).
+    always_ff @(negedge sck_io or posedge ncs_end) begin
+        if (ncs_end) begin
             out_q <= '1;
             t_q   <= '1;
         end else begin
@@ -155,8 +187,8 @@ module ospi_peripheral #(
     // So it is 1 exactly while f_0 is being processed.
     logic fresh = 1'b1;
 
-    always_ff @(negedge sck_fab or posedge ncs) begin
-        if (ncs)
+    always_ff @(negedge sck_fab or posedge ncs_end) begin
+        if (ncs_end)
             fresh <= 1'b1;
         else
             fresh <= 1'b0;

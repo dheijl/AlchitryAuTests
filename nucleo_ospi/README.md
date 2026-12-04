@@ -30,7 +30,7 @@ The Nucleo pins are from Nucleo_OSPI's README, with default solder bridges.
 | DRQ    | A8        | R8       | PE14       | CN10-8               |
 | IO0    | A6        | R5       | PD11       | CN10-23              |
 | IO1    | A9        | P8       | PD12       | CN10-21              |
-| IO2    | A3        | T7       | PE2        | CN9-14 (not CN10-25) |
+| IO2    | A3        | T7       | PF7        | CN9-26 (was PE2, CN9-14) |
 | IO3    | A5        | T5       | PD13       | CN10-19              |
 | IO4    | C42       | N13      | PE7        | CN10-20              |
 | IO5    | C43       | P13      | PE8        | CN10-18              |
@@ -94,12 +94,18 @@ the UART modules and `reset_conditioner` are copied unchanged from sck_sv.
   - receive: written on CLK, read by the 100 MHz side after NCS rises.
 
   Neither side touches a buffer while the other one uses it. Only NCS is
-  synchronised. Its rising edge tells the system side a transaction ended,
+  synchronised (and filtered, see below). Its rising edge tells the system
+  side a transaction ended,
   and the SCK-domain status (last_rd, last_wr, rx_count) is stable from then
   on, because NCS doesn't reset it.
 - **NCS** asynchronously sets `fresh` (so the first falling edge starts a
   new instruction) and presets the I/O cells' output and tristate registers.
   Those two registers share one set/reset input, so both need the same preset.
+- **NCS glitch filter.** NCS going low acts at once, but NCS going high only
+  counts after the 100 MHz clock has seen it high in two samples in a row
+  (`ncs_hi`, so 20-40 ns late). Shorter glitches are ignored. The filter is
+  needed because NCS (T8, A2) and IO2 (T7, A3) are the two halves of the
+  pair IO_L21 and run side by side on the Au. See "Hardware test results".
 - The `keep` attributes on the I/O registers stop synthesis from merging
   tristate registers that always have the same value (IO4-IO7). A merged
   register ends up in the fabric, which BUFIO can't reach.
@@ -114,14 +120,19 @@ Same as sck_sv:
 | `./timing.sh`     | slack table for CLK = 50, 75, 100, 125, 140 MHz (`timing.tcl`)   |
 | `./flash.sh [-r]` | load the .bin with the Alchitry loader (`-r`: RAM only)         |
 | `./sim.sh`        | xsim testbench `sim/tb_top.sv`                                  |
-| `./serial_test.py -n 100 --nucleo auto` | round trip with READ and WRITE checks     |
+| `./serial_test.py -n 100 -i s1,f50,l8` | round trip with READ and WRITE checks; `-i` sets up the Nucleo first |
 
 The testbench drives the whole top level with a serial port model and an
 OCTOSPI controller model (1 ns wires each way). For 1, 4 and 8 lines, with
 and without sample shift, it runs the serial_test.py sequence: line, DRQ,
-read, write, echo. A last round reads 196 bytes and writes 256, which fills
-the echo FIFO. It passes, and it fails as expected when the dummy count
-doesn't match.
+read, write, echo. A round that reads 196 bytes and writes 256 fills the
+echo FIFO. The last round puts 3 ns high glitches on NCS in the middle of a
+read and a write. Everything passes. The testbench fails as expected when the
+dummy count doesn't match, and when the NCS filter is taken out.
+
+`serial_test.py` reports more than the first wrong byte: how many bytes are
+wrong, and whether the rest is all 0xFF or shifted by a byte. `-v` also
+prints the bytes around each failure.
 
 ## Timing (slow corner, from `timing.sh`)
 
@@ -149,18 +160,111 @@ doesn't match.
   failure is the half-cycle path from the IO input registers to the opcode
   decoder, which only matters above the read limit.
 
+## Hardware test results
+
+Au with the Nucleo running Nucleo_OSPI, jumper wires,
+`serial_test.py -i <s,f,l> --length 196` (READ and WRITE checked, test data
+in every byte).
+
+### Before the NCS filter (2026-12-04)
+
+10 MHz passed at all widths, and 25 and 50 MHz passed on 8 lines. At 75 and
+90 MHz, reads on 4 and 8 lines failed in the same way: the Au stopped driving
+the bus in the middle of the read, and the Nucleo then read whatever the
+floating lines held (the last byte repeated, or 0xFF).
+
+- 8 lines: always from byte 8 on, in lines whose byte 7 is 0x2f, 0x3d, 0x3e,
+  0x3f, 0x4f or 0x5f after a space (0x20) at byte 6. That's 4 to 6 lines
+  rising together, including IO2.
+- 4 lines: at the nibble change 2 -> f (in 0x2f), where IO2 rises together
+  with two other lines.
+- 1 line (IO2 not driven): no errors at 90 MHz.
+
+The Au's own read data, with IO2 among the rising lines, put a glitch on NCS
+(IO2 and NCS are a pin pair on the Au board). NCS high switched the drivers
+off. The NCS filter fixed it; moving NCS to a pin whose pair partner is unused
+would have too (for example A28 = N6, with A27 left free).
+
+### With the NCS filter
+
+| CLK    | Lines | Sample shift | Test     | Result      |
+| ------ | ----- | ------------ | -------- | ----------- |
+| 75 MHz | 8     | s1           | `-n 256` | 256/256 OK  |
+| 90 MHz | 8     | s1           | `-n 256` | 256/256 OK  |
+| 90 MHz | 4     | s1           | `-n 256` | 256/256 OK  |
+| 95 MHz | 8     | s1           | `-n 256` | OK          |
+| 100 MHz | 8    | s1           | `-n 256` | fails: IO2 only, reads the previous bit (8-16 bytes per line) |
+
+### IO2 was the slow line
+
+At 100 MHz every READ error was bit 2 (IO2) holding the previous value
+(0x30 read as 0x34, 0x25 as 0x21, 0x38 as 0x3c), in both directions. The
+other seven lines and all writes were fine, and all jumpers are 10 cm.
+IO2 was the odd one out on both boards:
+
+- Nucleo: PE2 also runs to a second Zio pin (CN10-25). With IO2 moved to
+  PF7 (CN9-26) there were fewer errors (1-8 bytes per failing line, some
+  lines OK), but still only on IO2.
+- Au: T7 (A3) is paired with NCS (T8). IO2 moved to A27 (M6), whose
+  partner A28 is unused. That made it worse: every line failed from byte 0,
+  14-26 bytes per line, still only IO2.
+
+IO2 was the slow line on two Au pins and two Nucleo pins, so the pins were not
+the cause. What moved along each time was the jumper wire itself (or the
+Nucleo's internal IO2 path). IO2 went back to A3 (T7) with a new wire.
+
+With the new wire (IO2 on A3 / PF7): 95 MHz OK, 97 MHz fails, still IO2
+only (0x30 read as 0x34, 0x24 as 0x20, 0x28 as 0x2c). So it isn't the wire
+either. The remaining suspect is the Nucleo's internal IO2 input path. The
+next try was the Nucleo's delay block (Nucleo_OSPI `y<n>`, also accepted by
+`serial_test.py -i`), which samples all lines a little later. That worked,
+see below.
+
+
+### With the Nucleo's delay block (`y<n>`)
+
+The Nucleo_OSPI command `y<n>` delays the Nucleo's sampling by the OCTOSPI
+delay block: tap 1, unit delay n-1, uncalibrated (`y128` is about 5 ns). The
+earlier sampling point was fine for the other seven lines, but too early for
+IO2. 8 lines, `s1`, `--length 196`, `-n 64` unless noted:
+
+| CLK     | y10  | y30   | y60   | y90   | y120  | long run                  |
+| ------- | ---- | ----- | ----- | ----- | ----- | ------------------------- |
+| 100 MHz | OK   | OK    | OK    | OK    | OK    | (y0: 0/64, y1: 63/64, y5 to y128 OK) |
+| 105 MHz | 25   | 63    | OK    | OK    | OK    |                           |
+| 110 MHz | 0    | 0     | OK    | OK    | OK    | y90: 1000/1000 OK         |
+| 115 MHz | 0    | 0     | 30    | OK    | OK    | y110: 999/1000            |
+| 120 MHz | 0    | 0     | 0     | 32    | 51    | y128: still IO2 errors    |
+
+(OK = 64/64, numbers = lines OK out of 64.)
+
+- **110 MHz is the reliable rate: 110 MB/s on 8 lines**, against 88 MHz
+  (11 MB/s) for single-bit SPI in `../nucleo_spi`.
+- As CLK goes up, the lowest delay that works goes up too. The upper end of
+  the window wasn't reached: the Au needs several ns to change its outputs,
+  so later sampling has plenty of hold margin.
+- At 120 MHz (`y128`) the errors are single bytes, still on IO2 only, but a
+  different pattern: IO2 reads 0 one cycle after it rose (0x35 read as 0x31
+  after 0x33, 0x34). That looks like ringing or a reflection on the IO2 line
+  (10 cm jumper wires, fast edges), which the late sampling point now hits.
+  Possible next steps: lower DRIVE or slower SLEW on the Au outputs, a 22-33
+  ohm series resistor, or a ribbon cable.
+
 ## Bring-up
 
 1. Wire it up, `./build.sh -f`, then flash Nucleo_OSPI.
-2. 10 MHz, `l1`: run `./serial_test.py -n 20 --nucleo auto`.
-3. `l4`, then `l8`, still at 10 MHz.
-4. `s1`, then raise CLK: `f25`, `f50`, `f75`, `f90`... and find the limit for
-   each bus width.
+2. 10 MHz, 1 line: `./serial_test.py -n 20 -i s0,f10,l1`.
+3. 4 lines, then 8, still at 10 MHz: `-i s0,f10,l4`, `-i s0,f10,l8`.
+4. Sample shift on, then raise CLK: `-i s1,f25,l8`, `f50`, `f75`, `f90`...
+   and find the limit for each bus width.
 5. Later: DQS (C9 -> PB2) and DTR.
 
-`f`, `l` and `s` are Nucleo_OSPI serial commands. Send them with a serial
-monitor, then close it before running `serial_test.py --nucleo`, which needs
-the port to itself. They last until the Nucleo resets.
+`-i` sends Nucleo_OSPI serial commands before the test: `s<n>`, `f<MHz>`,
+`l<n>` (and `d<n>`) in any order, or positionally as `s,f,l` (`-i 1,50,8`).
+It implies `--nucleo auto`. The script prints the settings the Nucleo
+reports, stops if it rejects one, and waits `--settle` seconds (default 1)
+before the first line. The settings last until the Nucleo resets. Close any
+serial monitor first: the script needs the ST-LINK port to itself.
 
 ### Why no DQS yet
 

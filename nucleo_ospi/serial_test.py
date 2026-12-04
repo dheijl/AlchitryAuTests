@@ -17,6 +17,8 @@ Usage:
   ./serial_test.py                       # 10 lines, Au port auto-detected
   ./serial_test.py -n 100 --nucleo auto  # also check READ data via the Nucleo
   ./serial_test.py --port /dev/ttyUSB1 --length 120 -v
+  ./serial_test.py -n 100 -i s1,f50,l8   # set up the Nucleo first (implies --nucleo auto)
+  ./serial_test.py -n 100 -i 1,50,8      # the same, positional order s,f,l
 
 Things to know:
   - Lines are at most 196 bytes, the size of the Nucleo's transfers. The
@@ -27,8 +29,15 @@ Things to know:
   - The Au port is found as the `-if01-port0` entry in /dev/serial/by-id/
     (interface 1 of the Au's FTDI chip; interface 0 is used by the loader).
     Use --port if that doesn't match.
-  - Bus width, CLK rate and sample shift are set on the Nucleo (l<n>,
-    f<MHz>, s<n>); this script doesn't care which.
+  - Bus width, CLK rate and sample shift are Nucleo settings (l<n>, f<MHz>,
+    s<n>, d<n> dummy cycles, y<n> delay block). Without -i the script uses whatever the
+    Nucleo has. With -i it sends them first, prints the Nucleo's resulting
+    settings ("CLK: ..." / "Bus: ...") and waits --settle seconds before the
+    first line. Settings last until the Nucleo resets.
+  - Dummy cycles (d<n>): the Au design has a fixed count, DUMMY = 8 in
+    src/alchitry_top.sv. A different d<n> only works after changing DUMMY to
+    the same value (2..15) and rebuilding/reflashing the Au; otherwise every
+    READ is shifted by the difference and fails. Writes are not affected.
 """
 
 import argparse
@@ -81,11 +90,17 @@ def read_exact(port, n, timeout):
 
 
 def read_mcu_line(port, prefix, timeout):
-    """Next line from the Nucleo starting with `prefix`, as bytes, or None."""
+    """Next line from the Nucleo starting with `prefix`, as bytes, or None.
+    An error line from the Nucleo ("... failed ...") also ends the wait,
+    with None; it is kept in read_mcu_line.error for the report."""
+    read_mcu_line.error = None
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         port.timeout = max(0.0, end - time.monotonic())
         line = port.readline().decode(errors="replace").strip()
+        if "failed" in line.lower():
+            read_mcu_line.error = line
+            return None
         if line.startswith(prefix):
             try:
                 return bytes.fromhex(line[len(prefix):].strip())
@@ -94,11 +109,87 @@ def read_mcu_line(port, prefix, timeout):
     return None
 
 
-def first_diff(got, want):
-    for k, (g, w) in enumerate(zip(got, want)):
-        if g != w:
-            return f"byte {k}: got {g:02x} expected {w:02x}"
-    return f"length: got {len(got)} expected {len(want)}"
+def first_diff(got, want, verbose=False):
+    """Where got and want first differ, and what the rest looks like:
+    how many bytes are wrong, and whether from there on the data is all
+    0xFF or shifted by a byte. With verbose, also the bytes around it."""
+    k = next((k for k, (g, w) in enumerate(zip(got, want)) if g != w), None)
+    if k is None:
+        return f"length: got {len(got)} expected {len(want)}"
+    n = min(len(got), len(want))
+    bad = [j for j in range(n) if got[j] != want[j]]
+    msg = f"byte {k}: got {got[k]:02x} expected {want[k]:02x}"
+    if len(bad) == 1:
+        msg += ", only that byte"
+    else:
+        msg += f", {len(bad)} bytes wrong (bytes {k}..{bad[-1]})"
+        if all(b == 0xFF for b in got[k:n]):
+            msg += ", all 0xFF from there on"
+        elif got[k:n] == want[k - 1:n - 1]:
+            msg += ", from there on one byte late"
+        elif got[k:n - 1] == want[k + 1:n]:
+            msg += ", from there on one byte early"
+    if verbose:
+        lo, hi = max(0, k - 4), min(n, k + 12)
+        msg += (f"\n         bytes {lo}..{hi - 1}: got  {got[lo:hi].hex(' ')}"
+                f"\n         {' ' * len(f'bytes {lo}..{hi - 1}:')} want {want[lo:hi].hex(' ')}")
+    return msg
+
+
+# Nucleo_OSPI commands -i accepts, with their allowed values
+NUCLEO_SETTINGS = {
+    "s": ("sample shift", range(0, 2)),
+    "f": ("CLK MHz", range(2, 141)),
+    "l": ("bus width", (1, 4, 8)),
+    "d": ("dummy cycles", range(0, 32)),
+    "y": ("delay block setting", range(0, 129)),
+}
+
+
+def parse_init(spec):
+    """'s1,f50,l8' (any order, d<n> and y<n> too) or '1,50,8' (s,f,l) -> ['s1', 'f50', 'l8']."""
+    items = [x.strip().lower() for x in spec.split(",") if x.strip()]
+    if items and all(x.isdigit() for x in items):
+        if len(items) > 3:
+            raise ValueError("positional form is s,f,l (at most 3 values)")
+        items = [k + v for k, v in zip("sfl", items)]
+    cmds = []
+    for x in items:
+        key, val = x[:1], x[1:]
+        if key not in NUCLEO_SETTINGS or not val.isdigit():
+            raise ValueError(f"'{x}': expected s<n>, f<MHz>, l<n>, d<n> or y<n>")
+        what, allowed = NUCLEO_SETTINGS[key]
+        if int(val) not in allowed:
+            raise ValueError(f"'{x}': {what} must be one of {list(allowed)}"
+                             if len(allowed) < 5 else
+                             f"'{x}': {what} must be {allowed[0]}..{allowed[-1]}")
+        cmds.append(key + str(int(val)))
+    return cmds
+
+
+def nucleo_init(mcu, cmds, settle):
+    """Send the settings, show what the Nucleo reports, then let it settle."""
+    replies = []
+    for cmd in cmds + ["?"]:
+        mcu.write(cmd.encode() + b"\n")
+        end = time.monotonic() + 0.5       # f and s re-initialise OCTOSPI
+        while time.monotonic() < end:
+            mcu.timeout = max(0.0, end - time.monotonic())
+            line = mcu.readline().decode(errors="replace").strip()
+            if line:
+                replies.append((cmd, line))
+    bad = [f"{c}: {l}" for c, l in replies
+           if "must be" in l or "failed" in l.lower()]
+    if bad:
+        sys.exit("Nucleo rejected the settings:\n  " + "\n  ".join(bad))
+    # the last CLK/Bus lines are the answer to '?': the settings now in use
+    for prefix in ("CLK:", "Bus:"):
+        last = [l for c, l in replies if c == "?" and l.startswith(prefix)]
+        if not last:
+            sys.exit(f"no '{prefix}' reply from the Nucleo to '?' (is it running Nucleo_OSPI?)")
+        print("Nucleo " + last[-1])
+    time.sleep(settle)
+    mcu.reset_input_buffer()
 
 
 def main():
@@ -111,8 +202,22 @@ def main():
                     help=f"line length incl. newline, 2..{MAX_LINE} (default 64)")
     ap.add_argument("--timeout", type=float, default=3.0,
                     help="seconds to wait for each reply (default 3)")
-    ap.add_argument("-v", "--verbose", action="store_true", help="print every line")
+    ap.add_argument("-v", "--verbose", action="store_true", help="print every line, and the bytes around each failure")
+    ap.add_argument("-i", "--init", metavar="SETTINGS",
+                    help="Nucleo settings to send first, e.g. s1,f50,l8 (or 1,50,8 = s,f,l;"
+                         " d<n> and y<n> also accepted); implies --nucleo auto")
+    ap.add_argument("--settle", type=float, default=1.0,
+                    help="seconds to wait after -i before testing (default 1)")
     args = ap.parse_args()
+
+    init_cmds = []
+    if args.init:
+        try:
+            init_cmds = parse_init(args.init)
+        except ValueError as e:
+            sys.exit(f"-i: {e}")
+        if not args.nucleo:
+            args.nucleo = "auto"
 
     if not 2 <= args.length <= MAX_LINE:
         sys.exit(f"--length must be 2..{MAX_LINE}")
@@ -127,6 +232,9 @@ def main():
         if m_name == "auto":
             m_name = find_port("/dev/serial/by-id/*STMicroelectronics_STLINK*", "ST-LINK VCP port")
         mcu = serial.Serial(m_name, 115200, timeout=args.timeout)
+        if init_cmds:
+            print("Nucleo setup: " + " ".join(init_cmds))
+            nucleo_init(mcu, init_cmds, args.settle)
 
     print(f"Au: {au_name}" + (f", Nucleo: {mcu.port}" if mcu else "")
           + f", {args.count} lines of {args.length} bytes")
@@ -143,28 +251,30 @@ def main():
             errors = []
             echo = read_exact(au, len(line), args.timeout)
             if echo != line:
-                errors.append("echo " + first_diff(echo, line))
+                errors.append("echo " + first_diff(echo, line, args.verbose))
 
             mosi_want = MCU_TX
             if mcu:
                 tx = read_mcu_line(mcu, "TX:", args.timeout)
                 if tx is None:
-                    errors.append("no 'TX:' line from the Nucleo")
+                    errors.append(f"Nucleo: {read_mcu_line.error}" if read_mcu_line.error
+                                  else "no 'TX:' line from the Nucleo")
                 else:
                     mosi_want = tx
 
             mosi = read_exact(au, len(mosi_want), args.timeout)
             if mosi != mosi_want:
-                errors.append("WRITE " + first_diff(mosi, mosi_want))
+                errors.append("WRITE " + first_diff(mosi, mosi_want, args.verbose))
 
             if mcu:
                 miso = read_mcu_line(mcu, "RX:", args.timeout)
                 if miso is None:
-                    errors.append("no 'RX:' line from the Nucleo")
+                    errors.append(f"Nucleo: {read_mcu_line.error}" if read_mcu_line.error
+                                  else "no 'RX:' line from the Nucleo")
                 else:
                     miso_want = line + b"\xff" * (len(miso) - len(line))
                     if miso != miso_want:
-                        errors.append("READ " + first_diff(miso, miso_want))
+                        errors.append("READ " + first_diff(miso, miso_want, args.verbose))
 
             extra = au.read(au.in_waiting or 0)
             if extra:

@@ -34,7 +34,7 @@ set_property IOSTANDARD LVCMOS33 [get_ports {usb_tx}]
 #   DRQ     A8   R8    IO_L20N_T3_A07_D23_14
 #   IO0     A6   R5    IO_L23P_T3_A03_D19_14
 #   IO1     A9   P8    IO_L20P_T3_A08_D24_14
-#   IO2     A3   T7    IO_L21P_T3_DQS_14
+#   IO2     A3   T7    IO_L21P_T3_DQS_14 (see below)
 #   IO3     A5   T5    IO_L23N_T3_A02_D18_14
 #   IO4     C42  N13   IO_L11P_T1_SRCC_14
 #   IO5     C43  P13   IO_L11N_T1_SRCC_14
@@ -43,6 +43,10 @@ set_property IOSTANDARD LVCMOS33 [get_ports {usb_tx}]
 #   (DQS    C9   R10   IO_L17P_T2_A14_D30_14, reserved, not used yet)
 #
 # C46 (N12, the other half of the CLK pair) is left free.
+# IO2 (T7) is the other half of NCS's pair L21: it coupled read-data glitches
+# into NCS, which the NCS filter in ospi_peripheral.sv handles. At 100 MHz IO2
+# was the only late read line. Moving it to A27 (M6, partner A28 unused) made
+# that worse, so it is back on A3 (T7), with a new jumper wire (2026-12-04).
 set_property PACKAGE_PIN N11 [get_ports {sck}]
 set_property PACKAGE_PIN T8  [get_ports {ncs}]
 set_property PACKAGE_PIN R8  [get_ports {drq}]
@@ -96,6 +100,9 @@ set_multicycle_path -hold  1 -from [get_cells {ospi/t_q_reg[*]}] -to [get_ports 
 # NCS is asynchronous: it sets `fresh`, puts the IO pins in high impedance
 # and is synchronised into clk_0. The protocol gives it plenty of margin.
 set_false_path -from [get_ports ncs]
+# ncs_hi (the NCS glitch filter) only changes while NCS itself keeps the
+# preset where it is, or while CLK is stopped (ospi_peripheral.sv).
+set_false_path -from [get_cells {ospi/ncs_hi_reg}]
 
 # Buffers and status cross between sck and clk_0 without synchronisers;
 # they are stable for microseconds around the moment they are used (see

@@ -17,6 +17,8 @@ Usage:
   ./serial_test.py                       # 10 lines, Au port auto-detected
   ./serial_test.py -n 100 --nucleo auto  # also check MISO via the Nucleo
   ./serial_test.py --port /dev/ttyUSB1 --length 120 -v
+  ./serial_test.py -n 256 -i f88         # set SCK first (implies --nucleo auto)
+  ./serial_test.py -n 256 -i 88          # the same
 
 Things to know:
   - Lines are at most 196 bytes, the size of the Nucleo's transfer. A longer
@@ -28,6 +30,8 @@ Things to know:
     (interface 1 of the Au's FTDI chip; interface 0 is used by the loader).
     Use --port if that doesn't match.
   - For this design SCK is wired to C45, not A5.
+  - -i sends f<MHz> to the Nucleo first, prints the SCK it reports and
+    waits --settle seconds. The rate lasts until the Nucleo resets.
 """
 
 import argparse
@@ -101,6 +105,44 @@ def first_diff(got, want):
     return f"length: got {len(got)} expected {len(want)}"
 
 
+MAX_SCK_MHZ = 100     # Nucleo_SPI's MAX_SCK_MHZ
+
+
+def parse_init(spec):
+    """'f88' or '88' -> ['f88'] (Nucleo_SPI only has the f<MHz> setting)."""
+    x = spec.strip().lower()
+    val = x[1:] if x.startswith("f") else x
+    if not val.isdigit():
+        raise ValueError(f"'{spec}': expected f<MHz> or <MHz> (Nucleo_SPI only sets SCK)")
+    if not 2 <= int(val) <= MAX_SCK_MHZ:
+        raise ValueError(f"'{spec}': SCK must be 2..{MAX_SCK_MHZ} MHz")
+    return ["f" + str(int(val))]
+
+
+def nucleo_init(mcu, cmds, settle):
+    """Send the settings, show what the Nucleo reports, then let it settle."""
+    replies = []
+    for cmd in cmds + ["?"]:
+        mcu.write(cmd.encode() + b"\n")
+        end = time.monotonic() + 0.5       # f re-initialises SPI1
+        while time.monotonic() < end:
+            mcu.timeout = max(0.0, end - time.monotonic())
+            line = mcu.readline().decode(errors="replace").strip()
+            if line:
+                replies.append((cmd, line))
+    bad = [f"{c}: {l}" for c, l in replies
+           if "must be" in l or "failed" in l.lower()]
+    if bad:
+        sys.exit("Nucleo rejected the settings:\n  " + "\n  ".join(bad))
+    # the last SCK line is the answer to '?': the rate now in use
+    last = [l for c, l in replies if c == "?" and l.startswith("SCK:")]
+    if not last:
+        sys.exit("no 'SCK:' reply from the Nucleo to '?' (is it running Nucleo_SPI?)")
+    print("Nucleo " + last[-1])
+    time.sleep(settle)
+    mcu.reset_input_buffer()
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--port", help="Au serial port (default: auto-detect)")
@@ -112,7 +154,21 @@ def main():
     ap.add_argument("--timeout", type=float, default=3.0,
                     help="seconds to wait for each reply (default 3)")
     ap.add_argument("-v", "--verbose", action="store_true", help="print every line")
+    ap.add_argument("-i", "--init", metavar="SCK",
+                    help=f"set the Nucleo's SCK first: f<MHz> or <MHz>, 2..{MAX_SCK_MHZ};"
+                         " implies --nucleo auto")
+    ap.add_argument("--settle", type=float, default=1.0,
+                    help="seconds to wait after -i before testing (default 1)")
     args = ap.parse_args()
+
+    init_cmds = []
+    if args.init:
+        try:
+            init_cmds = parse_init(args.init)
+        except ValueError as e:
+            sys.exit(f"-i: {e}")
+        if not args.nucleo:
+            args.nucleo = "auto"
 
     if not 2 <= args.length <= MAX_LINE:
         sys.exit(f"--length must be 2..{MAX_LINE}")
@@ -127,6 +183,9 @@ def main():
         if m_name == "auto":
             m_name = find_port("/dev/serial/by-id/*STMicroelectronics_STLINK*", "ST-LINK VCP port")
         mcu = serial.Serial(m_name, 115200, timeout=args.timeout)
+        if init_cmds:
+            print("Nucleo setup: " + " ".join(init_cmds))
+            nucleo_init(mcu, init_cmds, args.settle)
 
     print(f"Au: {au_name}" + (f", Nucleo: {mcu.port}" if mcu else "")
           + f", {args.count} lines of {args.length} bytes")

@@ -25,7 +25,11 @@ module alchitry_top (
     output logic       drq      // transfer request to the Nucleo
 );
 
-    // Dummy cycles before read data: must match the Nucleo (d<n>, default 8)
+    // Dummy cycles before read data, 2..15. Must match the Nucleo's d<n>
+    // (default 8; serial_test.py -i ...,d<n>). The Nucleo's setting changes at
+    // run time, this one only with a rebuild and reflash. A mismatch shifts
+    // every READ by the difference (writes are not affected). Fewer cycles
+    // save little: 6 of ~212 cycles for a 196-byte octal read at DUMMY = 2.
     localparam int DUMMY = 8;
 
     typedef enum logic [1:0] {
@@ -80,30 +84,30 @@ module alchitry_top (
     logic [7:0] rx_rdata;
     logic       last_rd, last_wr;
     logic [8:0] rx_count;
+    logic       ncs_idle;
 
     ospi_peripheral #(.DUMMY(DUMMY)) ospi (
         .clk(clk),
         .sck(sck), .ncs(ncs), .io(io),
         .tx_we(tx_we), .tx_waddr(tx_len), .tx_wdata(rx_data), .tx_len(tx_len),
         .rx_raddr(rx_raddr[7:0]), .rx_rdata(rx_rdata),
-        .last_rd(last_rd), .last_wr(last_wr), .rx_count(rx_count)
+        .last_rd(last_rd), .last_wr(last_wr), .rx_count(rx_count),
+        .ncs_idle(ncs_idle)
     );
 
-    // NCS, synchronised. A rising edge = a transaction has ended; last_wr
-    // and rx_count are stable from then until NCS goes low again. The
-    // Nucleo's software leaves microseconds between transactions, far more
-    // than the synchroniser needs to see NCS high.
-    (* ASYNC_REG = "TRUE" *) logic [1:0] ncs_sync = 2'b11;
+    // NCS high, filtered and synchronised (ncs_idle from ospi_peripheral;
+    // glitches shorter than 10 ns are ignored). A rising edge = a transaction
+    // has ended; last_wr and rx_count are stable from then until NCS goes
+    // low again. The Nucleo's software leaves microseconds between
+    // transactions, far more than the filter needs to see NCS high.
     logic ncs_prev = 1'b1;
     logic xfer_start, xfer_end;
 
-    always_ff @(posedge clk) begin
-        ncs_sync <= {ncs_sync[0], ncs};
-        ncs_prev <= ncs_sync[1];
-    end
+    always_ff @(posedge clk)
+        ncs_prev <= ncs_idle;
 
-    assign xfer_start = ncs_prev && !ncs_sync[1];
-    assign xfer_end   = !ncs_prev && ncs_sync[1];
+    assign xfer_start = ncs_prev && !ncs_idle;
+    assign xfer_end   = !ncs_prev && ncs_idle;
 
     // -------------------------------------------------------- state machine
     state_t state    = IDLE;

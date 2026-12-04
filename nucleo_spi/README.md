@@ -15,7 +15,8 @@ Plan:
    is the Nucleo_SPI PlatformIO project (next to Teensy_SPI). It does what
    Teensy_SPI does: SPI mode 1, wait for DRQ, one 196-byte transfer sending
    the "quick brown fox" text, and print `TX: <hex>` / `RX: <hex>` lines at
-   115200 baud. Send `f<MHz>` (e.g. `f75`) on its serial port to change SCK.
+   115200 baud. Send `f<MHz>` (e.g. `f75`) on its serial port to change SCK,
+   or let `serial_test.py -i 75` do it before the test.
 2. **Octal SPI** over the H723's OCTOSPI: moved to
    [`../nucleo_ospi`](../nucleo_ospi) (plan in
    [`../teensy_spi/OCTOSPI_H723_notes.md`](../teensy_spi/OCTOSPI_H723_notes.md)).

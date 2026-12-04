@@ -9,7 +9,9 @@
 //   4. the serial port must echo the line, then the written bytes
 //
 // The last round reads 196 and writes 256 bytes (the most the Au keeps),
-// so the echo FIFO fills up and COPY has to wait for it.
+// so the echo FIFO fills up and COPY has to wait for it. The round after
+// that puts 3 ns high glitches on NCS in the middle of the read and the
+// write, as the Au's own read data did on hardware: they must be ignored.
 // Ends with: done: <n> rounds, <e> errors
 
 `default_nettype none
@@ -56,6 +58,17 @@ module tb;
     );
 
     int errors = 0;
+    int glitch_at = -1;                 // data cycle with an NCS glitch (-1: none)
+
+    // a short high pulse on NCS just after a falling CLK edge
+    task automatic ncs_glitch();
+        fork
+            begin
+                #1 m_ncs = 1'b1;
+                #3 m_ncs = 1'b0;
+            end
+        join_none
+    endtask
 
     // ---------------------------------------------------------- serial port
     task automatic uart_send(input u8 b);
@@ -149,6 +162,7 @@ module tb;
         m_out = s[0];
         foreach (s[j]) begin
             pulse();
+            if (j == glitch_at) ncs_glitch();
             if (j + 1 < s.size())
                 m_out = s[j + 1];
             #(T / 2);
@@ -174,6 +188,7 @@ module tb;
             #(T / 2);
             if (sshift) smp = m_in;
             m_clk = 1'b0;
+            if (j == glitch_at) ncs_glitch();
             #(T / 2);
             if (width == 8)      cur = smp;
             else if (width == 4) cur = {cur[3:0], smp[3:0]};
@@ -281,6 +296,10 @@ module tb;
             end
         round(n, 8, 1'b1, 64, 196, 256);
         n++;
+        glitch_at = 20;
+        round(n, 8, 1'b1, 40, 64, 64);
+        n++;
+        glitch_at = -1;
         $display("done: %0d rounds, %0d errors", n, errors);
         $finish;
     end
