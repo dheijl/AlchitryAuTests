@@ -1,0 +1,249 @@
+// Top level: the DTR version of ../nucleo_ospi (octal SPI with a transfer on
+// each CLK edge), for the NUCLEO-H723ZG running Nucleo_OSPI_DTR. Only the
+// OCTOSPI peripheral differs; this file just adds the DQS pin.
+//
+// Characters received on the USB serial port are echoed back and stored in
+// the transmit buffer. A newline (or a full buffer) raises DRQ. The Nucleo
+// then reads the buffer (READ transaction: the line, then 0xFF filler) and
+// writes its test text (WRITE transaction). The bytes it wrote are echoed to
+// the serial port, and the next line can start.
+//
+// Serial port: 1 Mbaud, 8N1, the Au's second FTDI port (see
+// ../nucleo_spi/sck_sv/src/alchitry_top.sv for picocom settings), or
+// serial_test.py.
+
+`default_nettype none
+
+module alchitry_top (
+    input  wire        clk,     // 100 MHz
+    input  wire        rst_n,   // reset button, active low
+    output logic [7:0] led,
+    input  wire        usb_rx,  // USB -> serial
+    output logic       usb_tx,  // serial -> USB
+    input  wire        sck,     // OCTOSPI CLK
+    input  wire        ncs,     // OCTOSPI chip select, active low
+    inout  wire  [7:0] io,      // OCTOSPI IO0..IO7
+    output wire        dqs,     // OCTOSPI read data strobe (used with the Nucleo's q1)
+    output logic       drq      // transfer request to the Nucleo
+);
+
+    // Dummy cycles before read data, 2..15. Must match the Nucleo's d<n>
+    // (default 8; serial_test.py -i ...,d<n>). The Nucleo's setting changes at
+    // run time, this one only with a rebuild and reflash. A mismatch shifts
+    // every READ by the difference (writes are not affected). Fewer cycles
+    // save little: 6 of ~114 cycles for a 196-byte octal DTR read at DUMMY = 2.
+    // RM0468 recommends at least 6 with DQS.
+    localparam int DUMMY = 8;
+
+    // IDELAY taps (78 ps each, plus a fixed part) on the OCTOSPI inputs, to
+    // center the write data on the Au's sampling point; see timing.sh.
+    localparam int IN_DELAY = 5;
+
+    typedef enum logic [1:0] {
+        IDLE,           // collecting serial input into the transmit buffer
+        REQUESTED,      // DRQ raised, waiting for the first transaction
+        BUSY,           // transactions running, waiting for a write to end
+        COPY            // echoing the written bytes to the serial port
+    } state_t;
+
+    // ---------------------------------------------------------------- reset
+    logic rst;
+
+    reset_conditioner reset_cond (
+        .clk(clk), .in(~rst_n), .out(rst)
+    );
+
+    // ---------------------------------------------------------- serial port
+    logic [7:0] rx_data;
+    logic       rx_new_data;
+    logic       tx_busy;
+
+    uart_rx #(.BAUD(1_000_000), .CLK_FREQ(100_000_000)) rx (
+        .clk(clk), .rst(rst),
+        .rx(usb_rx), .data(rx_data), .new_data(rx_new_data)
+    );
+
+    // ----------------------------------------------- echo FIFO (to serial)
+    logic [7:0] echo_din;
+    logic       echo_wput;
+    logic [7:0] echo_dout;
+    logic       echo_full, echo_empty;
+    logic       echo_rget;
+
+    assign echo_rget = !echo_empty && !tx_busy;
+
+    fifo #(.WIDTH(8), .ENTRIES(256)) echo (
+        .clk(clk), .rst(rst),
+        .din(echo_din), .wput(echo_wput), .full(echo_full),
+        .dout(echo_dout), .rget(echo_rget), .empty(echo_empty)
+    );
+
+    uart_tx #(.BAUD(1_000_000), .CLK_FREQ(100_000_000)) tx (
+        .clk(clk), .rst(rst),
+        .tx(usb_tx), .busy(tx_busy),
+        .data(echo_rget ? echo_dout : 8'h00), .new_data(echo_rget)
+    );
+
+    // -------------------------------------------------------------- OCTOSPI
+    logic       tx_we;
+    logic [7:0] tx_len   = '0;      // bytes in the transmit buffer
+    logic [8:0] rx_raddr = '0;      // COPY: next received byte to echo
+    logic [7:0] rx_rdata;
+    logic       last_rd, last_wr;
+    logic [8:0] rx_count;
+    logic       ncs_idle;
+
+    // ------------------------------------------- IDELAY reference clock
+    // The IDELAYs in ospi_peripheral need an IDELAYCTRL with a 200 MHz
+    // reference clock: MMCM 100 MHz x 10 / 5.
+    logic clk200_mmcm, clk200, mmcm_fb, mmcm_locked;
+
+    MMCME2_BASE #(
+        .CLKIN1_PERIOD(10.0), .CLKFBOUT_MULT_F(10.0), .CLKOUT0_DIVIDE_F(5.0)
+    ) refclk_mmcm (
+        .CLKIN1(clk), .CLKFBIN(mmcm_fb), .CLKFBOUT(mmcm_fb), .CLKOUT0(clk200_mmcm),
+        .LOCKED(mmcm_locked), .PWRDWN(1'b0), .RST(1'b0),
+        .CLKFBOUTB(), .CLKOUT0B(), .CLKOUT1(), .CLKOUT1B(), .CLKOUT2(), .CLKOUT2B(),
+        .CLKOUT3(), .CLKOUT3B(), .CLKOUT4(), .CLKOUT5(), .CLKOUT6()
+    );
+
+    BUFG refclk_bufg (.I(clk200_mmcm), .O(clk200));
+
+    IDELAYCTRL idelayctrl (.REFCLK(clk200), .RST(!mmcm_locked), .RDY());
+
+    ospi_peripheral #(.DUMMY(DUMMY), .IN_DELAY(IN_DELAY)) ospi (
+        .clk(clk),
+        .sck(sck), .ncs(ncs), .io(io), .dqs(dqs),
+        .tx_we(tx_we), .tx_waddr(tx_len), .tx_wdata(rx_data), .tx_len(tx_len),
+        .rx_raddr(rx_raddr[7:0]), .rx_rdata(rx_rdata),
+        .last_rd(last_rd), .last_wr(last_wr), .rx_count(rx_count),
+        .ncs_idle(ncs_idle)
+    );
+
+    // NCS high, filtered and synchronised (ncs_idle from ospi_peripheral;
+    // glitches shorter than 10 ns are ignored). A rising edge = a transaction
+    // has ended; last_wr and rx_count are stable from then until NCS goes
+    // low again. The Nucleo's software leaves microseconds between
+    // transactions, far more than the filter needs to see NCS high.
+    logic ncs_prev = 1'b1;
+    logic xfer_start, xfer_end;
+
+    always_ff @(posedge clk)
+        ncs_prev <= ncs_idle;
+
+    assign xfer_start = ncs_prev && !ncs_idle;
+    assign xfer_end   = !ncs_prev && ncs_idle;
+
+    // -------------------------------------------------------- state machine
+    state_t state    = IDLE;
+    logic   drq_reg  = 1'b0;
+    logic   clear_tx = 1'b0;        // COPY: empty the transmit buffer afterwards
+    logic   tx_full;
+
+    assign drq     = drq_reg;
+    assign tx_full = tx_len == 8'hff;
+
+    // COPY reads the receive buffer through a register (rx_byte), so it
+    // works every other cycle: copy_ph 0 sets the address, 1 writes the
+    // byte to the echo FIFO. Plenty fast for a 1 Mbaud serial port, and it
+    // keeps the distributed RAM's read mux out of the FIFO's input path.
+    logic [7:0] rx_byte = '0;
+    logic       copy_ph = 1'b0;
+
+    always_ff @(posedge clk)
+        rx_byte <= rx_rdata;
+
+    // Data routing:
+    //  IDLE: serial byte -> echo FIFO (dropped if full) and transmit buffer
+    //  COPY: received byte -> echo FIFO
+    // Serial input outside IDLE is dropped.
+    always_comb begin
+        echo_din  = 8'h00;
+        echo_wput = 1'b0;
+        tx_we     = 1'b0;
+
+        case (state)
+            IDLE:
+                if (rx_new_data) begin
+                    echo_din  = rx_data;
+                    echo_wput = !echo_full;
+                    tx_we     = !tx_full;
+                end
+            COPY:
+                if (copy_ph && rx_raddr != rx_count && !echo_full) begin
+                    echo_din  = rx_byte;
+                    echo_wput = 1'b1;
+                end
+            default: ;
+        endcase
+    end
+
+    always_ff @(posedge clk) begin
+        if (tx_we)
+            tx_len <= tx_len + 8'd1;
+
+        case (state)
+            IDLE: begin
+                // request a transfer on newline or full buffer
+                if (rx_new_data &&
+                    (rx_data == 8'h0a || tx_len == 8'hfe || tx_full)) begin
+                    drq_reg <= 1'b1;
+                    state   <= REQUESTED;
+                end else if (xfer_end && last_wr) begin
+                    // a write without DRQ (Nucleo 't' command): echo it, but
+                    // keep the line being typed
+                    clear_tx <= 1'b0;
+                    rx_raddr <= '0;
+                    copy_ph  <= 1'b0;
+                    state    <= COPY;
+                end
+            end
+            REQUESTED:  // wait for chip select
+                if (xfer_start) begin
+                    drq_reg <= 1'b0;
+                    state   <= BUSY;
+                end
+            BUSY:       // reads may come first; a write ends the exchange
+                if (xfer_end && last_wr) begin
+                    clear_tx <= 1'b1;
+                    rx_raddr <= '0;
+                    copy_ph  <= 1'b0;
+                    state    <= COPY;
+                end
+            COPY:
+                if (rx_raddr == rx_count) begin
+                    if (clear_tx)
+                        tx_len <= '0;
+                    state <= IDLE;
+                end else if (!copy_ph) begin
+                    copy_ph  <= 1'b1;   // rx_byte <= byte at rx_raddr
+                end else if (!echo_full) begin
+                    copy_ph  <= 1'b0;   // written to the echo FIFO
+                    rx_raddr <= rx_raddr + 9'd1;
+                end
+            default:
+                state <= IDLE;
+        endcase
+
+        if (rst) begin
+            state   <= IDLE;
+            drq_reg <= 1'b0;
+            tx_len  <= '0;
+        end
+    end
+
+    // ----------------------------------------------------------------- LEDs
+    assign led = {
+        ~ncs,           // 7: selected
+        last_rd,        // 6: last transaction was a read
+        last_wr,        // 5: last transaction was a write
+        drq_reg,        // 4
+        tx_full,        // 3: transmit buffer full
+        state == COPY,  // 2: echoing received bytes
+        echo_full,      // 1
+        echo_empty      // 0
+    };
+
+endmodule
+
+`default_nettype wire

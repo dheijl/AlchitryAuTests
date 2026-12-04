@@ -1,0 +1,160 @@
+# Octal SPI DTR between the Au and a NUCLEO-H723ZG
+
+The DTR (double transfer rate) follow-up to [`../nucleo_ospi`](../nucleo_ospi),
+which runs octal SDR reliably at 110 MHz (110 MB/s). Here the data moves on
+both CLK edges, so 8 lines carry 2 bytes per cycle. DQS (a read strobe from
+the Au) is optional. The NUCLEO-H723ZG runs the Nucleo_OSPI_DTR firmware
+(PlatformIO project next to Nucleo_OSPI).
+
+The serial side and the test sequence are the same as in `../nucleo_ospi`:
+a line typed (or sent by `serial_test.py`) raises DRQ, the Nucleo reads it
+back (196 bytes: the line, then 0xFF filler) and writes its "quick brown fox"
+text, which the Au echoes to the serial port.
+
+Why DTR without DQS first, and DQS as an option: see "Why no DQS yet" in
+`../nucleo_ospi/README.md`.
+
+## Wiring
+
+The same as `../nucleo_ospi` (all Au pins in bank 14, IO2 on the Nucleo's
+PF7), plus DQS:
+
+| Signal | Au Br pin | FPGA pin | Nucleo pin | Nucleo header        |
+| ------ | --------- | -------- | ---------- | -------------------- |
+| CLK    | C45       | N11      | PF10       | CN9-11               |
+| NCS    | A2        | T8       | PG6        | CN10-13              |
+| DRQ    | A8        | R8       | PE14       | CN10-8               |
+| IO0    | A6        | R5       | PD11       | CN10-23              |
+| IO1    | A9        | P8       | PD12       | CN10-21              |
+| IO2    | A3        | T7       | PF7        | CN9-26               |
+| IO3    | A5        | T5       | PD13       | CN10-19              |
+| IO4    | C42       | N13      | PE7        | CN10-20              |
+| IO5    | C43       | P13      | PE8        | CN10-18              |
+| IO6    | C48       | P10      | PE9        | CN10-4               |
+| IO7    | C49       | P11      | PE10       | CN10-24              |
+| DQS    | C9        | R10      | PB2        | CN10-15              |
+| GND    | GND       |          |            | CN10-5, 17, 22, 27; CN9-12 (next to CLK) |
+
+- DQS is only needed for `q1` on the Nucleo. The Au drives it during every
+  read anyway; the Nucleo has a pull-down on PB2. Its pair partner on the Au
+  (T10, A49) is unused, so it can't couple into anything.
+- NCS (T8) and IO2 (T7) are still pair L21, so the NCS glitch filter from
+  `../nucleo_ospi` is kept.
+
+## Transaction format
+
+Clock mode 0, no address phase. The instruction is 8 SDR cycles on IO0, MSB
+first; the opcode gives the data width. The data phase is DTR. The opcodes
+are made up (only 0x0D is a flash DTR read) and differ from the SDR ones, so
+the SDR firmware gets no answer from this design instead of garbage:
+
+| Transaction           | 1 line | 4 lines | 8 lines | Dummy cycles | Data                    |
+| --------------------- | ------ | ------- | ------- | ------------ | ----------------------- |
+| read (Au -> Nucleo)   | `0x0D` | `0x6D`  | `0x8D`  | 8            | the line, then 0xFF     |
+| write (Nucleo -> Au)  | `0x0E` | `0x3E`  | `0x8E`  | 0            | up to 256 bytes kept, + padding |
+
+- Per CLK cycle: 8 lines carry 2 bytes, 4 lines 1 byte (high nibble on the
+  rising edge), 1 line 2 bits (write on IO0, read on IO1).
+- The first data transfer is sampled on the rising edge after the
+  instruction (writes) or after the dummy cycles (reads). This follows from
+  RM0468 (the OCTOSPI changes its outputs on the falling edge in SDR and
+  samples DTR data half a cycle after the device sends it) but is still to
+  be confirmed on hardware.
+- **Write padding:** the Au processes each data cycle at the falling edge
+  after it, and CLK stops after the last data edge. So the Nucleo sends one
+  more cycle than the data needs: 1 extra byte, 2 on 8 lines (to keep the
+  length even, which octal DTR needs). The padding is never stored.
+- `DUMMY` (8) in `alchitry_top.sv` must match the Nucleo's `d<n>`, as before.
+
+## Design
+
+Only `src/ospi_peripheral.sv` differs from `../nucleo_ospi` in substance;
+`alchitry_top.sv` adds the DQS pin and the IDELAY reference clock.
+
+- **I/O cells.** CLK drives a BUFIO for the I/O cells and a BUFR for the
+  fabric logic (falling edge only), as before. The I/O registers become DDR:
+  - inputs: IDELAYE2 (fixed) -> IDDR in `SAME_EDGE` mode. At each rising
+    edge it gives that edge's sample and the falling edge's before it; the
+    fabric keeps the rising sample for one more cycle, so it gets both
+    transfers of a cycle together, one falling edge later.
+  - outputs: ODDR in `SAME_EDGE` mode on the inverted BUFIO clock: at a
+    falling edge it takes both transfers of a cycle and sends the first
+    right away, the second at the next rising edge.
+  - the tristate registers stay SDR (one cycle early on, off with NCS).
+  - DQS: one more ODDR + tristate register, so it has the same path as the
+    data: low in the cycle before the data (preamble), then high with the
+    first transfer of each cycle and low with the second.
+- **Buffers.** Two 128 x 8 distributed RAMs per direction (even and odd
+  bytes), so an 8-line cycle reads or writes two bytes at once.
+- **IDELAY.** CLK reaches the IDDRs through BUFIO about 2.3 ns later than the
+  data, and with DHQC the Nucleo changes the data only a quarter period after
+  each edge: without help the write hold check fails above ~90 MHz. A fixed
+  IDELAYE2 of `IN_DELAY` = 5 taps (78 ps each, plus about 0.75 ns of its
+  own) centres the window. The IDELAYs need an IDELAYCTRL with a 200 MHz
+  reference clock: an MMCM in `alchitry_top.sv` (100 MHz x 10 / 5).
+- NCS handling (async preset, glitch filter) is unchanged.
+
+## Scripts
+
+| Script            | What it does                                                    |
+| ----------------- | --------------------------------------------------------------- |
+| `./build.sh [-t] [-f]` | Vivado batch build to `vivado/`; `-t` timing, `-f` flash   |
+| `./timing.sh`     | slack table for CLK = 50..140 MHz, read clock-to-out, delay window, DQS skew (`timing.tcl`) |
+| `./flash.sh [-r]` | load the .bin with the Alchitry loader (`-r`: RAM only)         |
+| `./sim.sh`        | xsim testbench `sim/tb_top.sv`                                  |
+| `./serial_test.py -n 100 -i f50,l8,q0,y40` | round trip with READ and WRITE checks; `-i` sets up the Nucleo first |
+
+`serial_test.py -i` takes the Nucleo_OSPI_DTR settings: `f<MHz>`, `l<n>`,
+`q<n>` (DQS), `y<n>` and `k<n>` (delay block unit and tap), `d<n>`; the
+positional form is `f,l` (`-i 50,8`). There is no `s<n>`: DTR needs the
+sample shift off.
+
+The testbench runs the serial_test.py sequence for 1, 4 and 8 lines, without
+and with DQS:
+- the controller model writes a quarter cycle after each edge (DHQC), with
+  the padding cycle,
+- reads without DQS are sampled half a cycle after the Au sends them, reads
+  with DQS a quarter cycle after each DQS edge,
+- a 196-byte read and 256-byte write round fills the echo FIFO, and a last
+  round puts NCS glitches in a read and a write.
+
+All 8 rounds pass (with the unisims IDDR/ODDR/IDELAY models).
+
+## Timing (from `timing.sh`)
+
+The routed design meets all constraints at 100 MHz. Writes (Nucleo -> Au,
+with the DS13313 DHQC timing and +-0.5 ns wire skew) and the logic clocked
+by CLK, worst slack in ns:
+
+| CLK     | write setup | write hold | sck internal |
+| ------- | ----------- | ---------- | ------------ |
+| 50 MHz  | 3.02        | 3.03       | 6.31         |
+| 75 MHz  | 1.35        | 1.36       | 2.98         |
+| 100 MHz | 0.52        | 0.53       | 1.31         |
+| 110 MHz | 0.29        | 0.30       | 0.86         |
+| 125 MHz | 0.02        | 0.03       | 0.31         |
+| 140 MHz | -0.20       | -0.18      | -0.12        |
+
+Reads (Au -> Nucleo) can't be checked like that. Each transfer is on the
+pins for only half a period, and the Au's clock-to-out time (CLK pin to data
+pin) is 2.34 ns in the fast corner and 7.33 ns in the slow corner, the same
+for all 8 lines and DQS (within 0.03 ns):
+
+- **`q0`**: the Nucleo samples half a period after each launch, plus its
+  delay block D. With its 3.0 + 1.5 ns setup + hold, no single D fits both
+  corners above ~50 MHz (timing.sh prints the window per rate). On one board
+  at one temperature the spread is much smaller, so D (`y`, `k`) is tuned on
+  the hardware, as for SDR. The needed delay is about the round trip minus
+  half a period: several ns at 100 MHz, which may need `k` > 1.
+- **`q1`**: what counts is the skew between DQS and the data, at most +-1 ns
+  at the Nucleo (DS13313). At the Au's pins it is 0.01 ns; the rest is the
+  wires.
+
+## Bring-up
+
+1. Build and flash the Au (`./build.sh -f`), flash Nucleo_OSPI_DTR.
+2. 10 MHz, `q0`: `./serial_test.py -n 20 -i f10,l1`, then `l4`, `l8`. This
+   checks the format (first edge, padding, byte order). A read that is "one
+   byte early/late" on 8 lines points at the first-edge assumption.
+3. With DQS wired: `-i f10,l8,q1`.
+4. Raise CLK with `q0` and sweep `y` (and `k`), then the same with `q1`.

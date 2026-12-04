@@ -20,6 +20,8 @@
 
  - [nucleo_ospi](https://github.com/dheijl/AlchitryAuTests/tree/main/nucleo_ospi): octal SPI (1, 4 or 8 data lines) between the AU and the NUCLEO-H723ZG's OCTOSPI ([Nucleo_OSPI](https://github.com/dheijl/Nucleo_OSPI) firmware). The I/O registers sit in the AU's I/O cells and are clocked by BUFIO. Includes a full-design simulation testbench and timing scripts. Tested reliable on hardware at 110 MHz on 8 lines (110 MB/s), with the Nucleo's delay block compensating one slow data line.
 
+ - [nucleo_ospi_dtr](https://github.com/dheijl/AlchitryAuTests/tree/main/nucleo_ospi_dtr): the DTR version of nucleo_ospi (data on both clock edges, 2 bytes per cycle on 8 lines), with an optional DQS read strobe ([Nucleo_OSPI_DTR](https://github.com/dheijl/Nucleo_OSPI_DTR) firmware). Built and simulated, not yet tested on hardware.
+
  - the other folders are just experiments to arrive at the above, like following the Lucid V2 tutorials.
 
 ### Surprise:

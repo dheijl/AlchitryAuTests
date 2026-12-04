@@ -151,8 +151,9 @@ prints the bytes around each failure.
   - about **48 MHz without it (`s0`)**, where it samples half a cycle later.
 
   The wire delays come on top. sck_sv's measured limit was about 10% above
-  its slow-corner estimate. Going past this needs DQS: the Au sends a strobe
-  along with the data, so the round trip stops mattering (bring-up step 4).
+  its slow-corner estimate. On hardware the Nucleo's delay block got it to
+  110 MHz (see below); DQS would remove the round trip altogether (see "Why
+  no DQS yet").
 - The tristate enable is slower than the data (3.1 ns vs 2.8 ns through the
   output buffer). It turns on a cycle early and has a 2-cycle multicycle
   constraint.
@@ -257,7 +258,7 @@ IO2. 8 lines, `s1`, `--length 196`, `-n 64` unless noted:
 3. 4 lines, then 8, still at 10 MHz: `-i s0,f10,l4`, `-i s0,f10,l8`.
 4. Sample shift on, then raise CLK: `-i s1,f25,l8`, `f50`, `f75`, `f90`...
    and find the limit for each bus width.
-5. Later: DQS (C9 -> PB2) and DTR.
+5. Later: DTR, then maybe DQS (C9 -> PB2), see "Why no DQS yet".
 
 `-i` sends Nucleo_OSPI serial commands before the test: `s<n>`, `f<MHz>`,
 `l<n>` (and `d<n>`) in any order, or positionally as `s,f,l` (`-i 1,50,8`).
@@ -268,22 +269,53 @@ serial monitor first: the script needs the ST-LINK port to itself.
 
 ### Why no DQS yet
 
-- **Bring-up order.** Nothing has run on hardware yet. A first failure is
-  easier to debug in plain SDR than with SDR + DQS + DTR all at once. Only the
-  pins are reserved (C9 -> PB2), so nothing needs rewiring later.
-- **DQS alone gains little.** DS13313 only gives DQS figures for DTR (100 MHz,
-  against 87 MHz for DTR without DQS). SDR without DQS already reaches about
-  97 MHz with `s1`. The real gain is DTR, two transfers per clock (about
-  200 MB/s on 8 lines), and DQS is what makes DTR reliable at that rate.
-  Whether the H723 uses DQS in SDR mode at all is still to be checked in
-  RM0468.
-- **It changes both sides.**
-  - Au: DDR I/O registers, the transfer logic redone for two transfers per
-    cycle, and a DQS output aligned with the data.
-  - Nucleo: PB2 as DQS, DQS and DTR enabled in the commands, DHQC on, and
-    maybe delay-block tuning.
+Checked against RM0468 (OCTOSPI and DLYB chapters) and DS13313 (OCTOSPI
+timing tables), 2026-12-04.
 
-  A working SDR version is the baseline to compare against.
-- **The wiring will probably limit first.** sck_sv stopped at 88 MHz on
-  jumper wires. Around 100 MHz, octal DTR will likely need a short ribbon
-  cable with grounds and series resistors before DQS makes a difference.
+- **What DQS does.** DQS is an input on the H723, used for reads only. The
+  device (here the Au) toggles it along with the read data, and the OCTOSPI
+  samples on it instead of its own clock, so the CLK -> Au -> data round trip
+  stops mattering. It's turned on with `DQSE` in the command (OCTOSPI_CCR) and
+  passes through the same delay block as `y<n>` (unless `DLYBYP` is set):
+  RM0468 suggests about half a period of delay in SDR and about a quarter in
+  DTR. RM0468 doesn't limit DQS to DTR, but its only example is a DTR read and
+  it doesn't say which DQS edge is used in SDR; only a hardware test can tell.
+  At least 6 dummy cycles are recommended with DQS (we use 8).
+- **DS13313 limits at 2.7-3.6 V, 20 pF:**
+
+  | Mode                         | Max CLK |
+  | ---------------------------- | ------- |
+  | SDR                          | 140 MHz |
+  | DTR without DQS (DHQC on)    | 110 MHz |
+  | DTR with DQS (DHQC on)       | 100 MHz |
+
+  The DQS figure assumes at most +-1 ns skew between DQS and the data lines.
+  (The 87 MHz often quoted for DTR without DQS is the 1.71-3.6 V row.) So at
+  3.3 V, DTR doesn't need DQS: it's rated higher without it.
+- **DQS wouldn't fix the current limit.** SDR stops at 110-115 MHz because
+  IO2 is late compared with the other seven lines (see the results above).
+  That's skew between data lines, which a shared strobe has too; the round
+  trip that DQS removes is already handled by `s1` and the delay block.
+- **The real gain is DTR**, two transfers per clock: up to 220 MB/s on 8
+  lines at 110 MHz. It changes both sides:
+  - Au: DDR registers in the I/O cells (IDDR/ODDR), the transfer logic and
+    buffers redone for 2 bytes per cycle, half the timing window (about
+    4.5 ns at 110 MHz).
+  - Nucleo: `DDTR` in the commands, `SSHIFT` off (required with DTR; the
+    OCTOSPI samples half a cycle later by itself), `DHQC` on (needs a
+    prescaler register value of at least 1; Nucleo_OSPI uses 1, i.e. divide
+    by 2), even data lengths on 8 lines without DQS, new opcodes, and the
+    delay block swept again.
+- **Plan.**
+  1. DTR without DQS, starting at a low CLK and sweeping `y`, as for SDR.
+  2. If DTR stalls on the round trip rather than on line-to-line skew, add
+     DQS: the Au drives it from an I/O-cell register next to the data
+     (low during the dummy cycles, then toggling with the data), and the
+     Nucleo gets PB2 as DQS and `DQSE` set.
+  3. Optionally DQS in SDR, just to see whether the H723 uses it there.
+
+  The pins are reserved (C9 / R10 -> PB2; R10's pair partner T10 / A49 is
+  unused), so nothing needs rewiring.
+- **The wiring may limit first.** At 120 MHz IO2 already looks like it
+  rings on the 10 cm jumpers. Octal DTR will probably need a short ribbon
+  cable with grounds and series resistors.

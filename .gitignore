@@ -14,6 +14,9 @@
 nucleo_ospi/vivado/**
 nucleo_ospi/sim/work/**
 nucleo_ospi/.Xil/**
+nucleo_ospi_dtr/vivado/**
+nucleo_ospi_dtr/sim/work/**
+nucleo_ospi_dtr/.Xil/**
 
 # Alchitry Labs project lock files
 .*.lock
