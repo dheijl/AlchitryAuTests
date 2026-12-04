@@ -152,9 +152,33 @@ for all 8 lines and DQS (within 0.03 ns):
 
 ## Bring-up
 
-1. Build and flash the Au (`./build.sh -f`), flash Nucleo_OSPI_DTR.
-2. 10 MHz, `q0`: `./serial_test.py -n 20 -i f10,l1`, then `l4`, `l8`. This
-   checks the format (first edge, padding, byte order). A read that is "one
-   byte early/late" on 8 lines points at the first-edge assumption.
-3. With DQS wired: `-i f10,l8,q1`.
-4. Raise CLK with `q0` and sweep `y` (and `k`), then the same with `q1`.
+Status 2026-12-04: simulated and timing-clean, not yet on hardware.
+
+0. Wiring: as `../nucleo_ospi`, plus DQS (Au C9 -> PB2, CN10-15). It can be
+   wired from the start; with `q0` the Nucleo ignores it.
+1. Build and flash the Au (`./build.sh -t -f`), flash Nucleo_OSPI_DTR
+   (`pio run -t upload`; the SDR firmware doesn't know the DTR opcodes).
+   Check with `?` that `d` is 8 (= `DUMMY` in `alchitry_top.sv`).
+2. 10 MHz, `q0`, where timing doesn't matter, so errors are format errors:
+   ```
+   ./serial_test.py -n 20 -i f10,l1,q0,y0
+   ./serial_test.py -n 20 -i f10,l4,q0,y0
+   ./serial_test.py -n 20 -i f10,l8,q0,y0
+   ```
+   - read off by exactly one byte on 8 lines (a nibble on 4): the
+     first-edge (rising) assumption is wrong.
+   - WRITE fails but READ is fine: padding (1 byte, 2 on 8 lines) or
+     even/odd byte order.
+   - debug: `-v` for the first difference; the Nucleo's `t` (one
+     transaction without DRQ) for the scope (CLK, IO0, DQS).
+3. DQS at 10 MHz: `-i f10,l8,q1`. `q0` OK but `q1` failing points at DQS
+   polarity or preamble.
+4. Raise CLK (25 -> 50 -> 75 -> 100 MHz):
+   - writes should have margin up to ~110 MHz (timing table above).
+   - reads with `q0`: sweep `y` at each rate (start around `y40`, `-n 100`),
+     raise `k` if `y128` at `k1` isn't enough.
+   - then the same with `q1`: only the DQS-to-data skew counts (+-1 ns);
+     this should help if `q0` is round-trip limited.
+   - targets (DS13313): 110 MHz without DQS, 100 MHz with DQS.
+5. Record the results in a table here, like the SDR one in
+   `../nucleo_ospi/README.md`.
