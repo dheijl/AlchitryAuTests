@@ -19,6 +19,8 @@ Usage:
   ./serial_test.py --port /dev/ttyUSB1 --length 120 -v
   ./serial_test.py -n 100 -i f50,l8,q0,y40   # set up the Nucleo first (implies --nucleo auto)
   ./serial_test.py -n 100 -i 50,8        # f50,l8: positional order f,l
+  ./serial_test.py -n 200 --start 25200 -i f110,l8,q1,y60  # lines 25200..25399
+  ./serial_test.py -n 10000 --random --length 196 -i f110,l8,q1,y52  # random data
 
 Things to know:
   - Lines are at most 196 bytes, the size of the Nucleo's transfers. The
@@ -44,6 +46,7 @@ Things to know:
 
 import argparse
 import glob
+import random
 import sys
 import time
 
@@ -75,10 +78,21 @@ def find_port(pattern, what):
     sys.exit(f"several {what} candidates, pick one: " + " ".join(ports))
 
 
-def make_line(i, length):
-    """Printable test line of `length` bytes, newline included."""
+# --random: any byte except the newline, which would end the line early
+_RANDOM_BYTES = bytes(b for b in range(256) if b != 0x0A)
+
+
+def make_line(i, length, seed=None):
+    """Test line `i` of `length` bytes, newline included: the 6-digit line
+    number and a space, then a printable ramp, or with a seed pseudo-random
+    bytes (all values but 0x0A), the same for the same seed and line."""
     head = f"{i:06d} "
-    body = bytes(0x21 + (i + k) % 94 for k in range(max(0, length - len(head) - 1)))
+    n = max(0, length - len(head) - 1)
+    if seed is None:
+        body = bytes(0x21 + (i + k) % 94 for k in range(n))
+    else:
+        rng = random.Random(f"{seed}:{i}")
+        body = bytes(rng.choice(_RANDOM_BYTES) for _ in range(n))
     return (head.encode() + body)[: length - 1] + b"\n"
 
 
@@ -202,6 +216,15 @@ def main():
     ap.add_argument("--nucleo", metavar="PORT",
                     help="Nucleo ST-LINK VCP port, or 'auto', to also check READ data")
     ap.add_argument("-n", "--count", type=int, default=10, help="lines to send (default 10)")
+    ap.add_argument("--start", type=int, default=0,
+                    help="number of the first line (default 0); the number is the"
+                         " start of each line, so this selects the test data")
+    ap.add_argument("--random", action="store_true",
+                    help="pseudo-random bytes after the line number instead of the"
+                         " ramp (all values but 0x0A), for more bit patterns")
+    ap.add_argument("--seed", type=int, default=1,
+                    help="seed for --random (default 1); a line is the same for the"
+                         " same seed and line number, so --start repeats it")
     ap.add_argument("--length", type=int, default=64,
                     help=f"line length incl. newline, 2..{MAX_LINE} (default 64)")
     ap.add_argument("--timeout", type=float, default=3.0,
@@ -223,6 +246,8 @@ def main():
         if not args.nucleo:
             args.nucleo = "auto"
 
+    if not 0 <= args.start <= 999999 - max(0, args.count - 1):
+        sys.exit("--start: line numbers must stay within 0..999999")
     if not 2 <= args.length <= MAX_LINE:
         sys.exit(f"--length must be 2..{MAX_LINE}")
 
@@ -241,13 +266,16 @@ def main():
             nucleo_init(mcu, init_cmds, args.settle)
 
     print(f"Au: {au_name}" + (f", Nucleo: {mcu.port}" if mcu else "")
-          + f", {args.count} lines of {args.length} bytes")
+          + f", {args.count} lines of {args.length} bytes"
+          + (f", from line {args.start}" if args.start else "")
+          + (f", random data (seed {args.seed})" if args.random else ""))
 
     fails = 0
     i = 0
     try:
         for i in range(args.count):
-            line = make_line(i, args.length)
+            n = args.start + i
+            line = make_line(n, args.length, args.seed if args.random else None)
             au.reset_input_buffer()
             if mcu:
                 mcu.reset_input_buffer()
@@ -287,9 +315,9 @@ def main():
 
             if errors:
                 fails += 1
-                print(f"{i:6d} FAIL: " + "; ".join(errors))
+                print(f"{n:6d} FAIL: " + "; ".join(errors))
             elif args.verbose:
-                print(f"{i:6d} ok: {line[:-1].decode()}")
+                print(f"{n:6d} ok: {line[:-1].decode(errors='replace')}")
     except KeyboardInterrupt:
         print("interrupted")
         args.count = i

@@ -11,6 +11,13 @@ a line typed (or sent by `serial_test.py`) raises DRQ, the Nucleo reads it
 back (196 bytes: the line, then 0xFF filler) and writes its "quick brown fox"
 text, which the Au echoes to the serial port.
 
+![NUCLEO-H723ZG wired to the Alchitry Au](docs/nucleo_ospi_dtr.jpg)
+
+The test setup: the NUCLEO-H723ZG (left) wired to the Alchitry Au with a
+Br breakout board on top (right), jumper wires for the signals and several
+GND wires. "What this means in practice" at the end covers what wiring
+like this does at 100+ MHz.
+
 Why DTR without DQS first, and DQS as an option: see "Why no DQS yet" in
 `../nucleo_ospi/README.md`.
 
@@ -109,6 +116,13 @@ Only `src/ospi_peripheral.sv` differs from `../nucleo_ospi` in substance;
 `w<n>` (warmup read length, see below); the positional form is `f,l` (`-i 50,8`). There is no `s<n>`: DTR needs the
 sample shift off.
 
+Each test line starts with its 6-digit number, so `--start <n>` (number
+of the first line) selects the data: `--start 25200` gives the IO1 pattern
+that sets the late edge at 110 MHz ("Data patterns matter" below).
+`--random` replaces the printable ramp after the number by pseudo-random
+bytes (all values but 0x0A), the same for the same `--seed` and line
+number, so a failing line can be repeated with `--start`.
+
 The testbench runs the serial_test.py sequence for 1, 4 and 8 lines, without
 and with DQS:
 - the controller model writes a quarter cycle after each edge (DHQC), with
@@ -153,7 +167,7 @@ for all 8 lines and DQS (within 0.03 ns):
 ## Bring-up
 
 Status 2026-12-05: works on the hardware, 8 lines: 100 MHz without DQS
-(`q0 k2 y116`, one-step window) and 110 MHz with DQS (`q1 k1 y60`), both
+(`q0 k2 y116`, one-step window) and 110 MHz with DQS (`q1 k1 y52`), both
 1000/1000 with 196-byte lines. Results below; the steps are kept for
 reference.
 
@@ -308,6 +322,39 @@ With `w196` as the default, line 0 included: 10 MHz `q1 k1 y64` **100/100**,
 100 MHz `q0 k2 y116` 196 bytes **1000/1000**, 110 MHz `q1 k1 y60` 196 bytes
 **1000/1000**.
 
+Long runs, 196-byte lines:
+
+| CLK     | DQS  | delay     | result                                        |
+| ------- | ---- | --------- | --------------------------------------------- |
+| 110 MHz | `q1` | `k1 y60`  | **10000/10000** (< 3e-4 per line, 95%)        |
+| 110 MHz | `q1` | `k1 y52`  | **10000/10000** lines 0..9999, **10000/10000** lines 20000..29999 |
+| 100 MHz | `q0` | `k2 y116` | 2 fails in ~1900 lines (lines 938, 1878), stopped |
+
+Both `q0` failures are the same as the late-side error of the earlier
+998/1000 run: READ byte 9 `0x21` -> `0x20`, IO0 only. Bytes 8 and 9 are
+`0x7E`, `0x21` on those lines, one CLK cycle (rising, falling edge): IO0
+rises while IO1..IO4 and IO6 fall. With the sampling point at the edge of a
+one-step window, IO0 arriving a little late in that switching noise reads
+the old 0. Not purely data-dependent (line 468 has the same bytes and
+passed). So without DQS, 100 MHz fails about once per 1000 lines; with DQS,
+110 MHz had none in 10000.
+
+**Data patterns matter (110 MHz, `q1`, 2026-12-05):** a 50000-line run at
+`k1 y60` was clean until line 25200, then failed most lines in 25200-25399
+and many in 25600-25699: READ byte 2 `0x35` -> `0x37`, IO1 only. Each line
+starts with its number, so bytes 1..3 there are `'2'`, `'5'`, `'2'`/`'3'`/
+`'6'`: IO1 is high, low for one transfer (4.5 ns), high again, while IO0
+and IO2 switch the opposite way. Lines with IO1 staying low in byte 3
+(`'0'`, `'1'`, `'4'`, `'5'`) passed, and fewer lines switching made it rarer.
+Lines below 20000 never have this pattern, so the earlier sweeps and the
+10000-line run missed it. `serial_test.py --start` (number of the first
+line) selects such data. On lines 25200..25399: `y44`, `y48`, `y52`, `y56`
+200/200, `y60` and up fail: the sample point was late for this pattern.
+The early edge stays where the byte 64 pattern puts it (`y44` 98/100 on
+lines 0..99), so the window for all patterns seen is about **`y48..y56`**,
+not `y48..y76`. At the centre, `k1 y52`: lines 0..9999 **10000/10000**,
+lines 20000..29999 **10000/10000**.
+
 Debug aid: `LED_OPCODE = 1` in `src/alchitry_top.sv` shows the last
 received opcode on the LEDs instead of the status bits (0xA5 before the
 first); it is 0 again.
@@ -323,8 +370,8 @@ the round trip CLK out -> device clock-to-out (3-8 ns on the Au) -> wires
 back, while a DTR transfer at 100 MHz lasts 5 ns. The delay block has to
 make up most of that, and the window was one `y` step wide (`k2 y116`):
 temperature, supply or another board would move it. With DQS only the skew
-between strobe and data counts: about 7 steps wide at 100 MHz, and 110 MHz
-worked with margin, above the 100 MHz DS13313 gives for DQS. That is why
+between strobe and data counts: about 7 steps wide at 100 MHz, and at
+110 MHz `y48..y56` over all data patterns seen, above the 100 MHz DS13313 gives for DQS. That is why
 octal flash and HyperRAM (RWDS) have a strobe. Without one, DTR at these
 rates needs short PCB traces, a fast device and a calibrated delay.
 
@@ -351,6 +398,10 @@ termination on longer traces.
 1e-3 error rate. A product needs zero errors over billions of transfers,
 over temperature and supply. So: run well inside the window, centre the
 delay, calibrate at startup, and use CRC or read-back where data matters.
+Test with worst-case data, too: 10000 clean lines at 110 MHz `y60` missed a
+pattern (one short pulse on IO1 between opposite-switching neighbours) that
+then failed most lines in 25200..25399. It moved the window's late edge
+from `y76` to `y56`.
 
 **6. FPGA as the OSPI device.** Check the differential pair partner of NCS
 and CLK: here a data line glitched NCS through its pair partner (fixed with
