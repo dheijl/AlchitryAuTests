@@ -237,7 +237,7 @@ module alchitry_top (
     // ----------------------------------------------------------------- LEDs
     // DEBUG: show the last received opcode instead of the status bits.
     // Set to 0 to get the status LEDs back.
-    localparam bit LED_OPCODE = 1;
+    localparam bit LED_OPCODE = 0;
 
     logic [7:0] led_status;
 

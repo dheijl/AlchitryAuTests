@@ -220,7 +220,8 @@ fails everywhere (a failed exchange can leave the Au stuck).
 | SLEW SLOW, DRIVE 8  | `k3` `y72` / `y76` / **`y80`** / `y84` / `y88` | 58 / 73 / **99** / 84 / 0 |
 
 So octal DTR works at 100 MHz (200 MB/s) without DQS, but the window is
-only one `y` step wide. Findings on the way:
+only one `y` step wide. Long runs at `k2 y116`: 999/1000 (64-byte lines),
+998/1000 with `--length 196` (one late-side error, byte 9 0x21 -> 0x20). Findings on the way:
 
 - **Byte 64 (F7/FD):** the 0x0a -> 0xff transition at the end of the line,
   6 lines rising together, read the two lines that stay high (IO3, IO1) as
@@ -229,17 +230,46 @@ only one `y` step wide. Findings on the way:
   GND wires were already in place.
 - **Line 0 after every new setup fails:** the first read after the Nucleo
   sets up the OCTOSPI has one CLK cycle different latency (at `d7` line 0
-  looked right and all others were a cycle early). Ignore line 0.
+  looked right and all others were a cycle early). The 1 s `--settle`
+  wait didn't help: it takes a transfer, not time. Nucleo_OSPI_DTR now does
+  one throwaway 2-byte read before the first exchange after `f l d q k y`.
+  With it: 110 MHz `q1 k1 y60`, `--length 196`, **1000/1000**.
 - **Nucleo stuck:** after failed 100 MHz reads with the delay block on, all
   reads returned 0x00 at any rate and delay until the Nucleo's reset
   button. Nucleo_OSPI_DTR `set_clk` now aborts, switches the delay block
   off and RCC-resets OCTOSPI1 and the I/O manager before each setup, and
   sweeps no longer get stuck.
 
-**Next:** a long run at `k2 y116` / `k3 y80`; `q1` (DQS) at 100 MHz, which
-should have a wider window; a throwaway read after setup in the firmware
-for line 0.
+#### 100 MHz, 8 lines, `q1` (DQS), `d8`, SLEW SLOW + DRIVE 8
 
-The design still has the temporary opcode display: `LED_OPCODE = 1` in
-`src/alchitry_top.sv` (LEDs = last received opcode, 0xA5 before the
-first). Set it to 0 for the status LEDs when done.
+| delay `k1`         | lines OK (of 100, line 0 always fails) |
+| ------------------ | -------------------------------------- |
+| `y16`              | 3 (too early)                          |
+| `y32`              | 81 (byte 64 = F7, as with `q0`)        |
+| `y48`, `y64`       | **99** each                            |
+| `y80`              | 98 (one late-side bit)                 |
+| `y96..y128`        | 0 (too late)                           |
+
+With DQS the window is several steps wide at `k1` (y48..y64, about 1 ns
+with `k1 y128` ~ 5 ns), against a single step at `k2` for `q0`.
+
+Fine sweep: `y36` 91, `y40` 96, `y44` 98, **`y48..y76` 99 each**. Long run
+at the centre, `k1 y62`, `--length 196`: **999/1000** (only line 0).
+
+110 MHz, `q1`, `k1`: `y44` 98, **`y52..y68` 99 each**, `y76` 45 (too
+late). Writes still fine.
+
+Long run at 110 MHz `k1 y60`, `--length 196`: **999/1000** (only line 0):
+octal DTR with DQS at **220 MB/s**, above the 100 MHz DS13313 gives for
+DQS at 3.3 V.
+
+120 MHz, `q1`, `k1 y52..y68`: 29..0/100. Now WRITE fails too (byte 113
+0x20 -> 0x30, IO4, every failing line), as the timing table predicts
+(write setup/hold slack ~0 at 125 MHz); from `y64` READ fails as well.
+
+Not pursued: tuning `IN_DELAY` (5 taps) in `ospi_peripheral.sv` for
+120 MHz writes.
+
+Debug aid: `LED_OPCODE = 1` in `src/alchitry_top.sv` shows the last
+received opcode on the LEDs instead of the status bits (0xA5 before the
+first); it is 0 again.
