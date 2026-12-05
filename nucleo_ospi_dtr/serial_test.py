@@ -21,6 +21,7 @@ Usage:
   ./serial_test.py -n 100 -i 50,8        # f50,l8: positional order f,l
   ./serial_test.py -n 200 --start 25200 -i f110,l8,q1,y60  # lines 25200..25399
   ./serial_test.py -n 10000 --random --length 196 -i f110,l8,q1,y52  # random data
+  ./serial_test.py -n 1000 --random --length 196 -i f110,l8,q1,y52,e1  # random writes too
 
 Things to know:
   - Lines are at most 196 bytes, the size of the Nucleo's transfers. The
@@ -33,7 +34,8 @@ Things to know:
     Use --port if that doesn't match.
   - Bus width, CLK rate, DQS and the delay block are Nucleo settings (l<n>,
     f<MHz>, q<n> DQS, y<n>/k<n> delay block unit/tap, d<n> dummy cycles,
-    w<n> warmup read bytes).
+    w<n> warmup read bytes, e<n> write data: e0 fox text, e1 echo of the
+    read, so that --random tests the write path too).
     There is no s<n>: DTR needs the sample shift off. Without -i the script uses whatever the
     Nucleo has. With -i it sends them first, prints the Nucleo's resulting
     settings ("CLK: ..." / "Bus: ...") and waits --settle seconds before the
@@ -161,6 +163,7 @@ NUCLEO_SETTINGS = {
     "y": ("delay block setting", range(129)),
     "k": ("delay block tap", range(1, 13)),
     "w": ("warmup bytes", range(0, 197, 2)),
+    "e": ("write data (0 = fox text, 1 = echo of the read)", range(2)),
 }
 
 
@@ -175,7 +178,7 @@ def parse_init(spec):
     for x in items:
         key, val = x[:1], x[1:]
         if key not in NUCLEO_SETTINGS or not val.isdigit():
-            raise ValueError(f"'{x}': expected f<MHz>, l<n>, q<n>, d<n>, y<n>, k<n> or w<n>")
+            raise ValueError(f"'{x}': expected f<MHz>, l<n>, q<n>, d<n>, y<n>, k<n>, w<n> or e<n>")
         what, allowed = NUCLEO_SETTINGS[key]
         if int(val) not in allowed:
             raise ValueError(f"'{x}': {what} must be one of {list(allowed)}"
@@ -317,7 +320,8 @@ def main():
                 fails += 1
                 print(f"{n:6d} FAIL: " + "; ".join(errors))
             elif args.verbose:
-                print(f"{n:6d} ok: {line[:-1].decode(errors='replace')}")
+                # random bytes would garble the terminal: show the number only
+                print(f"{n:6d} ok" if args.random else f"{n:6d} ok: {line[:-1].decode()}")
     except KeyboardInterrupt:
         print("interrupted")
         args.count = i
