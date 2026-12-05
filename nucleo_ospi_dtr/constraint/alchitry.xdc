@@ -68,9 +68,13 @@ set_property PULLDOWN TRUE [get_ports {sck}]
 
 # tristate registers in the I/O cells with the IDDR/ODDR (clocked by BUFIO)
 set_property IOB TRUE [get_ports {io[*] dqs}]
-# fast edges for the read data; add 22-33 ohm series resistors if it rings
-set_property SLEW FAST [get_ports {io[*] dqs}]
-set_property DRIVE 16  [get_ports {io[*] dqs}]
+# Read data edges. Was SLEW FAST + DRIVE 16: at 100 MHz the 0x0a -> 0xff
+# transition (6 lines rising together) read the two lines that stay high as
+# 0 (F7/FD): switching noise. DRIVE 8 improved it (23..80/100 instead of
+# ~0); now trying SLEW SLOW too (clock-to-out +0.8 ns, so the y window moves).
+# Next option: 22-33 ohm series resistors.
+set_property SLEW SLOW [get_ports {io[*] dqs}]
+set_property DRIVE 8   [get_ports {io[*] dqs}]
 
 # ---------------------------------------------------------- OCTOSPI timing
 # Constrained for CLK = 100 MHz. timing.tcl re-times the routed design at

@@ -100,7 +100,9 @@ module ospi_peripheral #(
     output logic       last_rd = 1'b0,  // it was a read
     output logic       last_wr = 1'b0,  // it was a write
     output logic [8:0] rx_count = '0,   // bytes written by it (0..256)
-    output logic       ncs_idle         // NCS high, filtered and synchronised to clk
+    output logic       ncs_idle,        // NCS high, filtered and synchronised to clk
+    // DEBUG: the last opcode as received (0xA5 until the first decode)
+    output logic [7:0] dbg_op = 8'hA5
 );
 
     if (DUMMY < 2 || DUMMY > 15)
@@ -347,6 +349,7 @@ module ospi_peripheral #(
                     wfirst <= 1'b1;
                     dcnt   <= 4'(DUMMY - 1);
                     if (ibit == 3'd7) begin
+                        dbg_op <= op;   // DEBUG
                         phase <= SKIP;
                         case (op)
                             OP_WRITE_1: begin phase <= WR;        width <= W1; last_wr <= 1'b1; end

@@ -92,6 +92,7 @@ module alchitry_top (
     logic       last_rd, last_wr;
     logic [8:0] rx_count;
     logic       ncs_idle;
+    logic [7:0] dbg_op;             // DEBUG: last opcode the Au received
 
     // ------------------------------------------- IDELAY reference clock
     // The IDELAYs in ospi_peripheral need an IDELAYCTRL with a 200 MHz
@@ -117,7 +118,8 @@ module alchitry_top (
         .tx_we(tx_we), .tx_waddr(tx_len), .tx_wdata(rx_data), .tx_len(tx_len),
         .rx_raddr(rx_raddr[7:0]), .rx_rdata(rx_rdata),
         .last_rd(last_rd), .last_wr(last_wr), .rx_count(rx_count),
-        .ncs_idle(ncs_idle)
+        .ncs_idle(ncs_idle),
+        .dbg_op(dbg_op)
     );
 
     // NCS high, filtered and synchronised (ncs_idle from ospi_peripheral;
@@ -233,7 +235,15 @@ module alchitry_top (
     end
 
     // ----------------------------------------------------------------- LEDs
-    assign led = {
+    // DEBUG: show the last received opcode instead of the status bits.
+    // Set to 0 to get the status LEDs back.
+    localparam bit LED_OPCODE = 1;
+
+    logic [7:0] led_status;
+
+    assign led = LED_OPCODE ? dbg_op : led_status;
+
+    assign led_status = {
         ~ncs,           // 7: selected
         last_rd,        // 6: last transaction was a read
         last_wr,        // 5: last transaction was a write

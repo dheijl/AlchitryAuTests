@@ -182,3 +182,64 @@ Status 2026-12-04: simulated and timing-clean, not yet on hardware.
    - targets (DS13313): 110 MHz without DQS, 100 MHz with DQS.
 5. Record the results in a table here, like the SDR one in
    `../nucleo_ospi/README.md`.
+
+### Results so far (2026-12-05)
+
+The firmware must be Nucleo_OSPI_DTR: with the SDR firmware the Au ignores
+the opcodes (no echo after the first line, READ all 0xFF).
+
+| CLK    | lines   | DQS  | delay           | result                                   |
+| ------ | ------- | ---- | --------------- | ---------------------------------------- |
+| 10 MHz | 1, 4, 8 | `q0` | `y0`            | 20/20 each: format confirmed             |
+| 10 MHz | 4, 1    | `q1` | `y0`            | READ fails: edge-aligned DQS needs a delay |
+| 10 MHz | 8       | `q1` | `y64 k1`        | 100/100: DQS polarity/preamble confirmed |
+| 50 MHz | 8       | `q0` | `y0` / `y16` / `y32..y128` `k1` | 0/50, 35/50, 50/50       |
+| 75 MHz | 8       | `q0` | `y0..y128` `k1` | all fail, READ only (see below)          |
+| 75 MHz | 8       | `q0` | `k2` `y32` / `y48` / `y64` | 0/50 each (too early)         |
+| 75 MHz | 8       | `q0` | `k2` `y80`      | 39/50 (early edge)                       |
+| 75 MHz | 8       | `q0` | `k2` `y84..y104` | 100/100 each                            |
+| 75 MHz | 8       | `q0` | `k2` `y108` / `y112` / `y128` | 98/100, 23/50, 0/50 (too late) |
+
+At 75 MHz with `k1` (`y64`) writes and echo are fine; READ byte 0 is always
+0xFF (the preamble cycle) and other bytes have bits from the neighbouring
+byte: the Nucleo samples too early, so more delay is needed than `y128` at
+tap 1. With `k2` the passing window is `y84..y104` (centre about `y94`).
+
+Press the Au reset button before a sweep, and again after a sweep that
+fails everywhere (a failed exchange can leave the Au stuck).
+
+#### 100 MHz, 8 lines, `q0`, `d8`
+
+| Au outputs          | delay                      | lines 1..99 OK (line 0 always fails) |
+| ------------------- | -------------------------- | ------------------------------------ |
+| SLEW FAST, DRIVE 16 | `k2` `y80..y112`           | ~0: byte 64 reads F7/FD              |
+| SLEW FAST, DRIVE 8  | `k2` `y88..y104` / `y112`  | 23..25 / 80                          |
+| SLEW SLOW, DRIVE 8  | `k2` `y100..y108` / `y112` | ~59 / 80 (byte 64 = F7)              |
+| SLEW SLOW, DRIVE 8  | `k2` **`y116`**            | **99/100**                           |
+| SLEW SLOW, DRIVE 8  | `k2` `y120` / `y124` / `y128` | 92 / 33 / 0 (too late)            |
+| SLEW SLOW, DRIVE 8  | `k3` `y72` / `y76` / **`y80`** / `y84` / `y88` | 58 / 73 / **99** / 84 / 0 |
+
+So octal DTR works at 100 MHz (200 MB/s) without DQS, but the window is
+only one `y` step wide. Findings on the way:
+
+- **Byte 64 (F7/FD):** the 0x0a -> 0xff transition at the end of the line,
+  6 lines rising together, read the two lines that stay high (IO3, IO1) as
+  0: switching noise. It is the early edge of the window; lowering DRIVE
+  and the slew rate (`constraint/alchitry.xdc`) made it much rarer. Six
+  GND wires were already in place.
+- **Line 0 after every new setup fails:** the first read after the Nucleo
+  sets up the OCTOSPI has one CLK cycle different latency (at `d7` line 0
+  looked right and all others were a cycle early). Ignore line 0.
+- **Nucleo stuck:** after failed 100 MHz reads with the delay block on, all
+  reads returned 0x00 at any rate and delay until the Nucleo's reset
+  button. Nucleo_OSPI_DTR `set_clk` now aborts, switches the delay block
+  off and RCC-resets OCTOSPI1 and the I/O manager before each setup, and
+  sweeps no longer get stuck.
+
+**Next:** a long run at `k2 y116` / `k3 y80`; `q1` (DQS) at 100 MHz, which
+should have a wider window; a throwaway read after setup in the firmware
+for line 0.
+
+The design still has the temporary opcode display: `LED_OPCODE = 1` in
+`src/alchitry_top.sv` (LEDs = last received opcode, 0xA5 before the
+first). Set it to 0 for the status LEDs when done.
