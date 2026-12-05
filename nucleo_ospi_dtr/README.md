@@ -398,6 +398,21 @@ So the clean ramp-data results above (100 MHz `q0`, 110 MHz `q1`) hold for
 that data only. The rate that is clean for any data on this wiring is
 **70 MHz with DQS**.
 
+Writes with random data (Nucleo `e1`: it writes back the bytes it just
+read, so the WRITE check compares the Au's echo with the Nucleo's "TX:"
+line, independent of read errors), seed 4, `q1 k1`:
+
+| CLK     | `y`  | lines | WRITE failures | READ failures |
+| ------- | ---- | ----- | -------------- | ------------- |
+| 10 MHz  | `y0` (`q0`) | 20 | 0           | 0             |
+| 70 MHz  | 96   | 1000  | **0**          | **0**         |
+| 100 MHz | 52   | 438   | **0**          | 29            |
+| 110 MHz | 52   | 1000  | 3 (bytes 21, 21, 109: `10`->`30`, `28`->`38`, `08`->`18`) | ~590 lines |
+
+So writes have more margin than reads (the H7 drives, with DHQC, and the
+Au samples in the middle of each transfer), but at 110 MHz random data
+finds failures there too. 70 MHz is clean in both directions.
+
 ## What this means in practice
 
 Findings from one board at one temperature, on jumper wires, with an FPGA
@@ -445,10 +460,12 @@ this by reading the ID or SFDP first. Root cause unknown; it may come from
 setting the delay block by hand, without its calibration.
 
 **5. Writes are the easy direction.** With DHQC the H7 shifts its outputs by
-a quarter cycle, so the data arrives centred on the clock edges. The Au's
-inputs had margin up to about 110 MHz; at 120 MHz the FPGA's input timing
-was the limit, not the H7. (Writes were only checked with the fixed fox
-text, though.)
+a quarter cycle, so the data arrives centred on the clock edges. With
+random data (Nucleo `e1`: write back what was read) writes were clean at
+70 MHz (1000 lines) and 100 MHz (438 lines, while reads failed 1 line in
+15), and failed 3 lines in 1000 at 110 MHz: a 0 read as 1 on IO4/IO5. With
+the fox text they had passed up to 110 MHz; at 120 MHz the FPGA's input
+timing was the limit, not the H7.
 
 **6. 999/1000 is not a pass for a product.** One failing line in 1000 is a
 1e-3 error rate. A product needs zero errors over billions of transfers,
