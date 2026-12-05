@@ -102,7 +102,7 @@ def first_diff(got, want):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
     ap.add_argument("--port", help="Au serial port (default: auto-detect)")
     ap.add_argument("--teensy", metavar="PORT",
                     help="Teensy USB serial port, or 'auto', to also check MISO")
@@ -132,6 +132,7 @@ def main():
           + f", {args.count} lines of {args.length} bytes")
 
     fails = 0
+    i = 0
     try:
         for i in range(args.count):
             line = make_line(i, args.length)

@@ -141,9 +141,9 @@ def first_diff(got, want, verbose=False):
 NUCLEO_SETTINGS = {
     "f": ("CLK MHz", range(2, 141)),
     "l": ("bus width", (1, 4, 8)),
-    "q": ("DQS", range(0, 2)),
-    "d": ("dummy cycles", range(0, 32)),
-    "y": ("delay block setting", range(0, 129)),
+    "q": ("DQS", range(2)),
+    "d": ("dummy cycles", range(32)),
+    "y": ("delay block setting", range(129)),
     "k": ("delay block tap", range(1, 13)),
 }
 
@@ -195,7 +195,7 @@ def nucleo_init(mcu, cmds, settle):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
     ap.add_argument("--port", help="Au serial port (default: auto-detect)")
     ap.add_argument("--nucleo", metavar="PORT",
                     help="Nucleo ST-LINK VCP port, or 'auto', to also check READ data")
@@ -242,6 +242,7 @@ def main():
           + f", {args.count} lines of {args.length} bytes")
 
     fails = 0
+    i = 0
     try:
         for i in range(args.count):
             line = make_line(i, args.length)

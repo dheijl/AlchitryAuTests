@@ -20,3 +20,10 @@ nucleo_ospi_dtr/.Xil/**
 
 # Alchitry Labs project lock files
 .*.lock
+
+# Java crash logs (Vivado / Alchitry loader)
+hs_err_pid*.log
+
+# Python bytecode
+__pycache__/
+*.pyc

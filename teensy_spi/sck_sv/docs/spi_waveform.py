@@ -86,9 +86,8 @@ def wave_bus(y, events, color="#1f4e8c", fill="#eef3fa", fs=11):
             emit(f'<line x1="{a}" y1="{y}" x2="{b}" y2="{y}" stroke="{color}" '
                  f'stroke-width="2" stroke-dasharray="3,3"/>')
             continue
-        bb = b if last else b
-        pts = (f"{a:.1f},{y} {a + e:.1f},{hi} {bb - (0 if last else e):.1f},{hi} "
-               f"{bb:.1f},{y} {bb - (0 if last else e):.1f},{lo} {a + e:.1f},{lo}")
+        pts = (f"{a:.1f},{y} {a + e:.1f},{hi} {b - (0 if last else e):.1f},{hi} "
+               f"{b:.1f},{y} {b - (0 if last else e):.1f},{lo} {a + e:.1f},{lo}")
         f = "url(#hatch)" if lab == "x" else fill
         emit(f'<polygon points="{pts}" fill="{f}" stroke="{color}" stroke-width="1.5"/>')
         if lab != "x" and b - a > 14:
@@ -225,18 +224,18 @@ code_h = sum(18 + 15 * len(c[3]) + 8 for c in CODE) + 20
 H = int(Y_CODE + code_h + 15)
 
 # ------------------------------------------------------------------- draw
-hdr = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" '
-       f'font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12">',
-       '<defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" '
-       'patternTransform="rotate(45)"><rect width="6" height="6" fill="#eeeeee"/>'
-       '<line x1="0" y1="0" x2="0" y2="6" stroke="#bbbbbb" stroke-width="2"/></pattern>'
-       '<marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" '
-       'orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#333"/></marker></defs>',
+hdr = [(f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" '
+        f'font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="12">'),
+       ('<defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" '
+        'patternTransform="rotate(45)"><rect width="6" height="6" fill="#eeeeee"/>'
+        '<line x1="0" y1="0" x2="0" y2="6" stroke="#bbbbbb" stroke-width="2"/></pattern>'
+        '<marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" '
+        'orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#333"/></marker></defs>'),
        f'<rect width="{W}" height="{H}" fill="#ffffff"/>']
 out = hdr
 
-emit(f'<text x="18" y="30" font-size="17" font-weight="bold">First byte of a transfer: SCK = 60 MHz '
-     f'(16.67 ns), Au clk = 100 MHz (10 ns)</text>')
+emit('<text x="18" y="30" font-size="17" font-weight="bold">First byte of a transfer: SCK = 60 MHz '
+     '(16.67 ns), Au clk = 100 MHz (10 ns)</text>')
 emit(f'<text x="18" y="50" fill="#555">MOSI = 0x{MOSI0:02X} → Au,  MISO = 0x{TXB0:02X} (tx_buf0) → Teensy.  '
      f'SCK and clk are asynchronous: the phase shown is one example, the crossing takes 2–3 clk cycles.</text>')
 emit(f'<text x="18" y="68" fill="#555">Delays are approximate (from timing.md / timing.tcl, slow corner). '

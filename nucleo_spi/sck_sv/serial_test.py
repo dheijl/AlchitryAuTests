@@ -111,7 +111,7 @@ MAX_SCK_MHZ = 100     # Nucleo_SPI's MAX_SCK_MHZ
 def parse_init(spec):
     """'f88' or '88' -> ['f88'] (Nucleo_SPI only has the f<MHz> setting)."""
     x = spec.strip().lower()
-    val = x[1:] if x.startswith("f") else x
+    val = x.removeprefix("f")
     if not val.isdigit():
         raise ValueError(f"'{spec}': expected f<MHz> or <MHz> (Nucleo_SPI only sets SCK)")
     if not 2 <= int(val) <= MAX_SCK_MHZ:
@@ -144,7 +144,7 @@ def nucleo_init(mcu, cmds, settle):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
     ap.add_argument("--port", help="Au serial port (default: auto-detect)")
     ap.add_argument("--nucleo", metavar="PORT",
                     help="Nucleo ST-LINK VCP port, or 'auto', to also check MISO")
@@ -191,6 +191,7 @@ def main():
           + f", {args.count} lines of {args.length} bytes")
 
     fails = 0
+    i = 0
     try:
         for i in range(args.count):
             line = make_line(i, args.length)
