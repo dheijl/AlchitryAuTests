@@ -30,7 +30,8 @@ Things to know:
     (interface 1 of the Au's FTDI chip; interface 0 is used by the loader).
     Use --port if that doesn't match.
   - Bus width, CLK rate, DQS and the delay block are Nucleo settings (l<n>,
-    f<MHz>, q<n> DQS, y<n>/k<n> delay block unit/tap, d<n> dummy cycles).
+    f<MHz>, q<n> DQS, y<n>/k<n> delay block unit/tap, d<n> dummy cycles,
+    w<n> warmup read bytes).
     There is no s<n>: DTR needs the sample shift off. Without -i the script uses whatever the
     Nucleo has. With -i it sends them first, prints the Nucleo's resulting
     settings ("CLK: ..." / "Bus: ...") and waits --settle seconds before the
@@ -145,6 +146,7 @@ NUCLEO_SETTINGS = {
     "d": ("dummy cycles", range(32)),
     "y": ("delay block setting", range(129)),
     "k": ("delay block tap", range(1, 13)),
+    "w": ("warmup bytes", range(0, 197, 2)),
 }
 
 
@@ -159,7 +161,7 @@ def parse_init(spec):
     for x in items:
         key, val = x[:1], x[1:]
         if key not in NUCLEO_SETTINGS or not val.isdigit():
-            raise ValueError(f"'{x}': expected f<MHz>, l<n>, q<n>, d<n>, y<n> or k<n>")
+            raise ValueError(f"'{x}': expected f<MHz>, l<n>, q<n>, d<n>, y<n>, k<n> or w<n>")
         what, allowed = NUCLEO_SETTINGS[key]
         if int(val) not in allowed:
             raise ValueError(f"'{x}': {what} must be one of {list(allowed)}"

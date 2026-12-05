@@ -332,8 +332,8 @@ module tb;
     endtask
 
     initial begin
-        int n = 0;
-        int widths[3] = '{1, 4, 8};
+        automatic int n = 0;
+        automatic int widths[3] = '{1, 4, 8};
         #200 rst_n = 1'b1;
         #1000 monitor_on = 1'b1;
         #1000;

@@ -105,8 +105,8 @@ Only `src/ospi_peripheral.sv` differs from `../nucleo_ospi` in substance;
 | `./serial_test.py -n 100 -i f50,l8,q0,y40` | round trip with READ and WRITE checks; `-i` sets up the Nucleo first |
 
 `serial_test.py -i` takes the Nucleo_OSPI_DTR settings: `f<MHz>`, `l<n>`,
-`q<n>` (DQS), `y<n>` and `k<n>` (delay block unit and tap), `d<n>`; the
-positional form is `f,l` (`-i 50,8`). There is no `s<n>`: DTR needs the
+`q<n>` (DQS), `y<n>` and `k<n>` (delay block unit and tap), `d<n>`,
+`w<n>` (warmup read length, see below); the positional form is `f,l` (`-i 50,8`). There is no `s<n>`: DTR needs the
 sample shift off.
 
 The testbench runs the serial_test.py sequence for 1, 4 and 8 lines, without
@@ -128,16 +128,16 @@ by CLK, worst slack in ns:
 
 | CLK     | write setup | write hold | sck internal |
 | ------- | ----------- | ---------- | ------------ |
-| 50 MHz  | 3.02        | 3.03       | 6.31         |
-| 75 MHz  | 1.35        | 1.36       | 2.98         |
-| 100 MHz | 0.52        | 0.53       | 1.31         |
-| 110 MHz | 0.29        | 0.30       | 0.86         |
-| 125 MHz | 0.02        | 0.03       | 0.31         |
-| 140 MHz | -0.20       | -0.18      | -0.12        |
+| 50 MHz  | 3.02        | 3.03       | 6.00         |
+| 75 MHz  | 1.35        | 1.36       | 2.66         |
+| 100 MHz | 0.52        | 0.53       | 1.00         |
+| 110 MHz | 0.29        | 0.30       | 0.54         |
+| 125 MHz | 0.02        | 0.03       | -0.01        |
+| 140 MHz | -0.20       | -0.18      | -0.43        |
 
 Reads (Au -> Nucleo) can't be checked like that. Each transfer is on the
 pins for only half a period, and the Au's clock-to-out time (CLK pin to data
-pin) is 2.34 ns in the fast corner and 7.33 ns in the slow corner, the same
+pin) is 3.19 ns in the fast corner and 8.30 ns in the slow corner, the same
 for all 8 lines and DQS (within 0.03 ns):
 
 - **`q0`**: the Nucleo samples half a period after each launch, plus its
@@ -147,12 +147,15 @@ for all 8 lines and DQS (within 0.03 ns):
   the hardware, as for SDR. The needed delay is about the round trip minus
   half a period: several ns at 100 MHz, which may need `k` > 1.
 - **`q1`**: what counts is the skew between DQS and the data, at most +-1 ns
-  at the Nucleo (DS13313). At the Au's pins it is 0.01 ns; the rest is the
+  at the Nucleo (DS13313). At the Au's pins it is 0.02 ns; the rest is the
   wires.
 
 ## Bring-up
 
-Status 2026-12-04: simulated and timing-clean, not yet on hardware.
+Status 2026-12-05: works on the hardware, 8 lines: 100 MHz without DQS
+(`q0 k2 y116`, one-step window) and 110 MHz with DQS (`q1 k1 y60`), both
+1000/1000 with 196-byte lines. Results below; the steps are kept for
+reference.
 
 0. Wiring: as `../nucleo_ospi`, plus DQS (Au C9 -> PB2, CN10-15). It can be
    wired from the start; with `q0` the Nucleo ignores it.
@@ -270,6 +273,90 @@ DQS at 3.3 V.
 Not pursued: tuning `IN_DELAY` (5 taps) in `ospi_peripheral.sv` for
 120 MHz writes.
 
+### Regression after simplifying `ospi_peripheral.sv` (2026-12-05)
+
+The write-enable and read-output logic was rewritten without changing its
+function (sim: 8 rounds, 0 errors; timing table above from this build).
+On the hardware:
+
+| CLK     | lines   | DQS  | delay    | length | result                       |
+| ------- | ------- | ---- | -------- | ------ | ---------------------------- |
+| 10 MHz  | 1, 4, 8 | `q0` | `y0`     | 64     | 20/20 each                   |
+| 10 MHz  | 8       | `q1` | `k1 y64` | 64     | 99/100 (line 0, see below)   |
+| 100 MHz | 8       | `q0` | `k2 y116`| 196    | **1000/1000**                |
+| 100 MHz | 8       | `q0` | `k2 y116`| 64     | **1000/1000**                |
+| 110 MHz | 8       | `q1` | `k1 y60` | 196    | **100/100**                  |
+
+With the Nucleo reflashed (2-byte warmup read), line 0 passes at 100 and
+110 MHz, but still failed at 10 MHz with DQS. Nucleo_OSPI_DTR's `w<n>`
+sets the warmup length (even, 0..196, `w0` = off); with it:
+
+| CLK     | DQS  | delay    | warmup | line 0 |
+| ------- | ---- | -------- | ------ | ------ |
+| 10 MHz  | `q1` | `k1 y64` | `w0`   | fails  |
+| 10 MHz  | `q1` | `k1 y64` | `w2`   | fails  |
+| 10 MHz  | `q1` | `k1 y64` | `w196` | OK (100/100) |
+| 110 MHz | `q1` | `k1 y60` | `w0`   | fails  |
+| 110 MHz | `q1` | `k1 y60` | `w2`   | OK     |
+
+So the warmup is needed at every rate, and 2 bytes is too short at 10 MHz
+with DQS. The default is now `w196` (one full read, once per setup). The
+earlier 10 MHz `q1` 100/100 was probably with firmware from before the full
+OCTOSPI reset in `set_clk`.
+
+With `w196` as the default, line 0 included: 10 MHz `q1 k1 y64` **100/100**,
+100 MHz `q0 k2 y116` 196 bytes **1000/1000**, 110 MHz `q1 k1 y60` 196 bytes
+**1000/1000**.
+
 Debug aid: `LED_OPCODE = 1` in `src/alchitry_top.sv` shows the last
 received opcode on the LEDs instead of the status bits (0xA5 before the
 first); it is 0 again.
+
+## What this means in practice
+
+Findings from one board at one temperature, on jumper wires, with an FPGA
+as the OSPI device (results under "Bring-up" above). In short: octal DTR at 100-110 MHz works,
+but reliably only with DQS.
+
+**1. Use DQS for reads.** Without DQS the H7 samples on its own clock, after
+the round trip CLK out -> device clock-to-out (3-8 ns on the Au) -> wires
+back, while a DTR transfer at 100 MHz lasts 5 ns. The delay block has to
+make up most of that, and the window was one `y` step wide (`k2 y116`):
+temperature, supply or another board would move it. With DQS only the skew
+between strobe and data counts: about 7 steps wide at 100 MHz, and 110 MHz
+worked with margin, above the 100 MHz DS13313 gives for DQS. That is why
+octal flash and HyperRAM (RWDS) have a strobe. Without one, DTR at these
+rates needs short PCB traces, a fast device and a calibrated delay.
+
+**2. Do a dummy read after every OCTOSPI reconfiguration.** After a clock
+or delay block change the first read had different latency (shifted by a
+cycle), at 10 MHz with DQS and from 75 MHz up. A 2-byte throwaway read was
+not always enough, a full-length one was (`w196`). Flash drivers often hide
+this by reading the ID or SFDP first. Root cause unknown; it may come from
+setting the delay block by hand, without its calibration.
+
+**3. Writes are the easy direction.** With DHQC the H7 shifts its outputs by
+a quarter cycle, so the data arrives centred on the clock edges. The Au's
+inputs had margin up to about 110 MHz; at 120 MHz the FPGA's input timing
+was the limit, not the H7.
+
+**4. Signal integrity is the next limit.** When six data lines rose
+together, the two that stayed high read as 0 (ground bounce and crosstalk
+through the wires). Lower drive strength and slew rate on the Au fixed most
+of it; extra ground wires didn't. On a real board: solid ground plane,
+short traces, the lowest drive strength that meets timing, series
+termination on longer traces.
+
+**5. 999/1000 is not a pass for a product.** One failing line in 1000 is a
+1e-3 error rate. A product needs zero errors over billions of transfers,
+over temperature and supply. So: run well inside the window, centre the
+delay, calibrate at startup, and use CRC or read-back where data matters.
+
+**6. FPGA as the OSPI device.** Check the differential pair partner of NCS
+and CLK: here a data line glitched NCS through its pair partner (fixed with
+a chip-select glitch filter). An FPGA's clock-to-out (3-8 ns) is much worse
+than a memory chip's, so an FPGA peripheral needs DQS even more.
+
+Bottom line: DTR with DQS at 100-110 MHz (200-220 MB/s) is realistic on an
+H7 with a decent layout and a warmup read. Without DQS, stay around 50 MHz
+unless the delay can be calibrated against temperature.

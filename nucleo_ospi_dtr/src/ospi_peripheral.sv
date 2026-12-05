@@ -291,8 +291,10 @@ module ospi_peripheral #(
 
     // read: load the next byte(s) at this edge (the cycle launched at the
     // next falling edge is the first to use them)
+    logic dummy_last;               // read: the last dummy cycle
+    assign dummy_last = phase == DUMMY_CYC && dcnt == 4'd1;
     logic load;
-    assign load = (phase == DUMMY_CYC && dcnt == 4'd1) || (phase == RD && last_sl);
+    assign load = dummy_last || (phase == RD && last_sl);
 
     // write: the two transfers of the previous cycle
     logic [7:0] wa, wb;
@@ -304,22 +306,14 @@ module ospi_peripheral #(
     logic       we_even, we_odd;
     logic [7:0] wd_even, wd_odd;
     always_comb begin
-        logic [7:0] b;
         case (width)
-            W4:      b = {wa[3:0], wb[3:0]};
-            default: b = {wsh, wa[0], wb[0]};
+            W8:      {wd_even, wd_odd} = {wa, wb};
+            W4:      {wd_even, wd_odd} = {2{wa[3:0], wb[3:0]}};
+            default: {wd_even, wd_odd} = {2{wsh, wa[0], wb[0]}};
         endcase
-        if (width == W8) begin
-            wd_even = wa;
-            wd_odd  = wb;
-            we_even = rx_we;
-            we_odd  = rx_we;
-        end else begin
-            wd_even = b;
-            wd_odd  = b;
-            we_even = rx_we && !rx_count[0];
-            we_odd  = rx_we &&  rx_count[0];
-        end
+        // W8 writes both banks every cycle; W1/W4 alternate on rx_count[0]
+        we_even = rx_we && (width == W8 || !rx_count[0]);
+        we_odd  = rx_we && (width == W8 ||  rx_count[0]);
     end
 
     assign rx_we = !fresh && phase == WR && !wfirst && last_sl && !rx_count[8];
@@ -364,7 +358,7 @@ module ospi_peripheral #(
                 end
                 DUMMY_CYC: begin
                     dcnt <= dcnt - 4'd1;
-                    if (dcnt == 4'd1)
+                    if (dummy_last)
                         phase <= RD;
                 end
                 RD:
@@ -394,46 +388,43 @@ module ospi_peripheral #(
     // the rising edge after it (out_b, dqs_b). 1-line reads use IO1 (the
     // controller's input in single mode), 4-line reads IO0..IO3, 8-line
     // reads IO0..IO7.
+    //
+    // Start driving one cycle before the first data cycle (the controller
+    // released the bus after the instruction): the tristate buffer turns
+    // on more slowly than the data changes, and this gives it two
+    // periods (a multicycle path in alchitry.xdc). DQS is low in that
+    // cycle (the preamble).
+    // Not at f_0: phase is still left over from the previous transaction.
+    logic drive;
+    assign drive = !fresh && (phase == RD || dummy_last);
+
     always_comb begin
-        out_a    = 8'hff;
-        out_b    = 8'hff;
-        oe_d     = 8'h00;
-        dqs_a    = 1'b0;
-        dqs_b    = 1'b0;
-        dqs_oe_d = 1'b0;
+        out_a = 8'hff;
+        out_b = 8'hff;
         case (width)
             W8: begin
                 out_a = rd_b0;
                 out_b = rd_b1;
+                oe_d  = 8'hff;
             end
             W4: begin
                 out_a[3:0] = rd_b0[7:4];
                 out_b[3:0] = rd_b0[3:0];
+                oe_d       = 8'h0f;
             end
             default: begin
                 out_a[1] = rd_b0[{~sl, 1'b1}];      // bits 7, 5, 3, 1
                 out_b[1] = rd_b0[{~sl, 1'b0}];      // bits 6, 4, 2, 0
+                oe_d     = 8'h02;
             end
         endcase
-        // Start driving one cycle before the first data cycle (the controller
-        // released the bus after the instruction): the tristate buffer turns
-        // on more slowly than the data changes, and this gives it two
-        // periods (a multicycle path in alchitry.xdc). DQS is low in that
-        // cycle (the preamble).
-        // Not at f_0: phase is still left over from the previous transaction.
-        if (!fresh && (phase == RD || (phase == DUMMY_CYC && dcnt == 4'd1))) begin
-            dqs_oe_d = 1'b1;
-            case (width)
-                W8:      oe_d = 8'hff;
-                W4:      oe_d = 8'h0f;
-                default: oe_d = 8'h02;
-            endcase
-        end
-        if (!fresh && phase == RD) begin
-            dqs_a = 1'b1;
-            dqs_b = 1'b0;
-        end
+        if (!drive)
+            oe_d = 8'h00;
     end
+
+    assign dqs_oe_d = drive;
+    assign dqs_a    = !fresh && phase == RD;
+    assign dqs_b    = 1'b0;
 
 endmodule
 
