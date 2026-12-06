@@ -16,10 +16,12 @@
 //  - reads with DQS: samples a quarter cycle after each DQS edge (what the
 //    delay block is for).
 //
-// The last round reads 196 and writes 256 bytes (the most the Au keeps),
-// so the echo FIFO fills up and COPY has to wait for it. The round after
-// that puts 3 ns high glitches on NCS in the middle of the read and the
-// write, as the Au's own read data did on hardware: they must be ignored.
+// Then a loopback round for each width (loop write, loop read twice, no
+// serial output, no DRQ). The last normal round reads 196 and writes 256
+// bytes (the most the Au keeps), so the echo FIFO fills up and COPY has to
+// wait for it. The round after that puts 3 ns high glitches on NCS in the
+// middle of the read and the write, as the Au's own read data did on
+// hardware: they must be ignored.
 // Ends with: done: <n> rounds, <e> errors
 
 `default_nettype none
@@ -95,6 +97,7 @@ module tb;
     u8  rxq[$];                         // bytes received from the Au
     bit monitor_on = 1'b0;
 
+
     initial begin
         u8 b;
         wait (monitor_on);
@@ -110,12 +113,15 @@ module tb;
     end
 
     // ---------------------------------------------------- OCTOSPI controller
+    // loopback opcodes (opcode + 0x10) instead of the normal ones
+    bit loop_ops = 1'b0;
+
     function automatic u8 read_op(int width);
-        return width == 8 ? 8'h8D : width == 4 ? 8'h6D : 8'h0D;
+        return (width == 8 ? 8'h8D : width == 4 ? 8'h6D : 8'h0D) + (loop_ops ? 8'h10 : 8'h00);
     endfunction
 
     function automatic u8 write_op(int width);
-        return width == 8 ? 8'h8E : width == 4 ? 8'h3E : 8'h0E;
+        return (width == 8 ? 8'h8E : width == 4 ? 8'h3E : 8'h0E) + (loop_ops ? 8'h10 : 8'h00);
     endfunction
 
     // transfers per byte
@@ -331,6 +337,37 @@ module tb;
         compare("serial", rxq, want);
     endtask
 
+    // loopback (r<n> in the Nucleo firmware): loop write, loop read, which
+    // must return the written data; neither may reach the serial port or
+    // raise DRQ
+    task automatic loop_round(int i, int width, bit use_dqs, int n);
+        bytes_t wdata = pattern(i, n);
+        bytes_t rdata;
+
+        $display("%0t: round %0d: loopback, %0d line(s), DQS %0d, %0d bytes",
+                 $time, i, width, use_dqs, n);
+        rxq.delete();
+        loop_ops = 1'b1;
+        ospi_write(width, wdata);
+        #1000;
+        ospi_read(width, n, use_dqs, rdata);
+        compare("loop READ", rdata, wdata);
+        // twice: a loop read must not change what the next one returns
+        #1000;
+        ospi_read(width, n, use_dqs, rdata);
+        compare("second loop READ", rdata, wdata);
+        loop_ops = 1'b0;
+        #(20 * BIT_NS);
+        if (rxq.size() != 0) begin
+            $error("loopback: %0d bytes on the serial port", rxq.size());
+            errors++;
+        end
+        if (drq) begin
+            $error("loopback: DRQ raised");
+            errors++;
+        end
+    endtask
+
     initial begin
         automatic int n = 0;
         automatic int widths[3] = '{1, 4, 8};
@@ -342,6 +379,12 @@ module tb;
                 round(n, widths[w], s[0], 12 + 9 * n, 64, 64);
                 n++;
             end
+        // loopback for each width, 256 bytes for 8 lines; then the normal
+        // path must still work
+        foreach (widths[w]) begin
+            loop_round(n, widths[w], 1'b1, widths[w] == 8 ? 256 : 64);
+            n++;
+        end
         round(n, 8, 1'b1, 64, 196, 256);
         n++;
         glitch_at = 20;

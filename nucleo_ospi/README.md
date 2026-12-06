@@ -57,6 +57,8 @@ and 1-1-8:
 | --------------------- | ------ | ------- | ------- | ------------ | ----------------------- |
 | read (Au -> Nucleo)   | `0x03` | `0x6B`  | `0x8B`  | 8            | the line, then 0xFF     |
 | write (Nucleo -> Au)  | `0x02` | `0x32`  | `0x82`  | 0            | up to 256 bytes kept    |
+| loop read             | `0x13` | `0x7B`  | `0x9B`  | 8            | what the last write stored |
+| loop write            | `0x12` | `0x42`  | `0x92`  | 0            | as write, but no echo, no DRQ |
 
 - 1-line data: write on IO0, read on IO1. 4-line: IO0-IO3, high nibble first.
   8-line: IO0-IO7.
@@ -71,6 +73,11 @@ and 1-1-8:
 - The write ends the exchange: when NCS rises after it, the Au echoes it, empties the
   transmit buffer and goes back to collecting serial input. Reads before it
   can be repeated. A write without DRQ (Nucleo `t` command) is echoed too.
+- **Loopback** (opcode + 0x10, for `loop_test.py`): a loop write stores
+  its data in the receive buffer like a write, but the Au doesn't echo it
+  to the serial port or raise DRQ. A loop read returns the receive buffer
+  from address 0 (no 0xFF filler). Any write (loop or not) overwrites what
+  a loop read returns.
 
 ## Design
 
@@ -121,18 +128,48 @@ Same as sck_sv:
 | `./flash.sh [-r]` | load the .bin with the Alchitry loader (`-r`: RAM only)         |
 | `./sim.sh`        | xsim testbench `sim/tb_top.sv`                                  |
 | `./serial_test.py -n 100 -i s1,f50,l8` | round trip with READ and WRITE checks; `-i` sets up the Nucleo first |
+| `./loop_test.py -n 100000 -i s1,f100,l8` | loopback test run by the Nucleo at bus speed; only errors come back |
 
 The testbench drives the whole top level with a serial port model and an
 OCTOSPI controller model (1 ns wires each way). For 1, 4 and 8 lines, with
 and without sample shift, it runs the serial_test.py sequence: line, DRQ,
-read, write, echo. A round that reads 196 bytes and writes 256 fills the
-echo FIFO. The last round puts 3 ns high glitches on NCS in the middle of a
+read, write, echo. Then a loopback round per width (loop write, two loop
+reads, nothing on the serial port, no DRQ; 256 bytes for 8 lines). A round
+that reads 196 bytes and writes 256 fills the echo FIFO. The last round puts 3 ns high glitches on NCS in the middle of a
 read and a write. Everything passes. The testbench fails as expected when the
 dummy count doesn't match, and when the NCS filter is taken out.
 
 `serial_test.py` reports more than the first wrong byte: how many bytes are
 wrong, and whether the rest is all 0xFF or shifted by a byte. `-v` also
 prints the bytes around each failure.
+
+### `loop_test.py`: loopback at bus speed
+
+`serial_test.py` is limited by the serial ports: about 0.1 s per line,
+mostly the Nucleo printing its "TX:"/"RX:" hex at 115200 baud. In
+`loop_test.py` the Nucleo does the test itself (`r<n>` in Nucleo_OSPI):
+per transfer it writes pseudo-random data with a loop write, reads it back
+with a loop read and compares. Only error lines, a progress line per
+second and a summary come back, so a run goes at bus speed. It tests the
+OCTOSPI link only; `serial_test.py` still covers the whole path from the
+PC through the Au's serial port.
+
+- `-i` takes the same settings as `serial_test.py`; `--length` (1..256,
+  default 256) is the bytes per transfer, `--seed` selects the data
+  (transfer i gets the same data for the same seed and length).
+- On a mismatch the Nucleo reads a second time. `READ`: the second read
+  was right. `WRITE`: both reads returned the same wrong data: the Au stored
+  it wrong, or a read error that repeats exactly because the second read
+  sends the same bytes. On hardware the latter was common (SDR 100 MHz
+  `y20`/`y40`: "WRITE" errors that a larger `y` removed), so treat the
+  class as a hint. `READ2`: both reads wrong, differently. `XFER`:
+  the OCTOSPI transfer failed (HAL error).
+- Each error line has the number of wrong bytes, the first one, and the
+  bits that were wrong (ORed over all bytes), which the script turns into
+  IO lines for 4 and 8 lines. `--dump` adds the bytes read, written and
+  read again, in hex.
+- `--max-errors` (default 100) stops a run that fails everywhere; Ctrl-C
+  stops it and still prints the summary.
 
 ## Timing (slow corner, from `timing.sh`)
 
@@ -239,8 +276,11 @@ IO2. 8 lines, `s1`, `--length 196`, `-n 64` unless noted:
 
 (OK = 64/64, numbers = lines OK out of 64.)
 
-- **110 MHz is the reliable rate: 110 MB/s on 8 lines**, against 88 MHz
-  (11 MB/s) for single-bit SPI in `../nucleo_spi`.
+- 110 MHz looked like the reliable rate here (110 MB/s on 8 lines,
+  against 88 MHz / 11 MB/s for single-bit SPI in `../nucleo_spi`), but
+  these runs used ramp data only. With random data **90-100 MHz is the
+  clean range** and 110 MHz is not quite clean; see "Loopback runs with
+  random data" below.
 - As CLK goes up, the lowest delay that works goes up too. The upper end of
   the window wasn't reached: the Au needs several ns to change its outputs,
   so later sampling has plenty of hold margin.
@@ -250,6 +290,68 @@ IO2. 8 lines, `s1`, `--length 196`, `-n 64` unless noted:
   (10 cm jumper wires, fast edges), which the late sampling point now hits.
   Possible next steps: lower DRIVE or slower SLEW on the Au outputs, a 22-33
   ohm series resistor, or a ribbon cable.
+
+### Loopback runs with random data (2026-12-06)
+
+`loop_test.py`: 256 pseudo-random bytes per transfer, written and read
+back by the Nucleo (seed 1), 8 lines, `s1 y60` unless noted. Wiring as in
+the DTR tests by then: the Br directly on the Au (the unused Ft board
+removed) and an extra GND wire twisted with IO3.
+
+| CLK     | half period | bad transfers           | per transfer | mostly           |
+| ------- | ----------- | ----------------------- | ------------ | ---------------- |
+| 40 MHz  | 12.5 ns     | 0 / 100,000             | < 1e-5       | -                |
+| 50 MHz  | 10 ns       | 0 / 100,000             | < 1e-5       | -                |
+| 60 MHz  | 8.3 ns      | 21 / 25 (stopped)       | ~0.8         | IO2 (1 read as 0) |
+| 70 MHz  | 7.1 ns      | 101 / 1,203 (stopped)   | 8e-2         | IO0, IO7         |
+| 75 MHz  | 6.7 ns      | 101 / 1,993 (stopped)   | 5e-2         | IO0, IO7, IO4, IO5 |
+| 80 MHz  | 6.25 ns     | 29 / 100,000            | 3e-4         | IO5, IO7         |
+| 85 MHz  | 5.9 ns      | 3 / 100,000             | 3e-5         | IO7              |
+| **90 MHz**  | 5.6 ns  | **0 / 1,000,000**       | < 1e-6       | -                |
+| **100 MHz** | 5.0 ns  | **0 / 1,000,000**       | < 1e-6       | -                |
+| 110 MHz (`y90`) | 4.5 ns | 4 / 100,000          | 4e-5         | IO1 (0 read as 1) |
+
+- **Use 90-100 MHz** (`s1,f100,l8,y80`: 100 MB/s): no error in 1,000,000
+  random transfers each way. 110 MHz is close (4e-5). 40-50 MHz is clean
+  too.
+- **Delay window at 100 MHz:**
+
+  | `y`        | y20             | y40              | y60                  | y80     | y100    |
+  | ---------- | --------------- | ---------------- | -------------------- | ------- | ------- |
+  | bad        | 10 in 9,038     | 10 in 52,086     | 0 in 2 x 1,000,000   | 0 in 100,000 | 0 in 100,000 |
+
+  `y60` (seeds 1 and 7) is at the low edge; `y80` is the middle of what was
+  tested (the upper edge wasn't looked for). The errors at `y20`/`y40` are
+  on IO1 (`08` read as `0A`), the same transfers at both, and most were
+  classed **WRITE**. But `y` only moves the Nucleo's read sampling: these
+  were read errors that repeat exactly, because the second read sends the
+  same bytes. So the firmware's READ/WRITE class is a hint at best.
+- **Not monotonic: 60-85 MHz is worse than 90-100 MHz.** Most of these
+  errors were classed WRITE, but see above: that may be wrong. In SDR both
+  sides sample half a period after the other side switched; the error rate climbs as that half period
+  grows from 5.6 ns (90 MHz) to 8.3 ns (60 MHz), and is gone at 10 ns
+  (50 MHz). So the lines are disturbed for some 6 to 9 ns after a switching
+  edge, probably ringing of the ground return on the jumper wires: at
+  90-100 MHz the sample comes before it, at 50 MHz and below after it.
+- **The pattern is simultaneous switching.** Every error (`--dump` at
+  75 MHz) is at a byte where 6-8 lines switch the same way, and the one
+  line that does something else is read as following them:
+
+  | before -> bad byte | what happened                          |
+  | ------------------ | -------------------------------------- |
+  | `5F` -> `A0`       | all 8 lines flip; IO5 (0 -> 1) reads 0 |
+  | `40` -> `FE`       | 6 lines rise; IO0 (stays 0) reads 1    |
+  | `00` -> `FE`       | 7 lines rise; IO0 (stays 0) reads 1    |
+  | `7F` -> `90`       | 6 lines fall, IO7 rises alone, reads 0 (3 times) |
+  | `7F` -> `A0`       | 6 lines fall, IO7 rises alone, reads 0 |
+
+  IO0 and IO7, the outer lines, are hit most. At 60 MHz it is almost only
+  IO2, the line that was already slow at 97 MHz and up.
+- Ramp data, as used for the earlier results above, almost never switches
+  6-8 lines at once, which is why those passed at 75-95 MHz `y0`.
+- The same holds for DTR (`../nucleo_ospi_dtr`, "Loopback runs"): random
+  data finds what ramp data hides. There, 80 MHz is the realistic limit
+  (160 MB/s, more than SDR's 100 MB/s).
 
 ## Bring-up
 

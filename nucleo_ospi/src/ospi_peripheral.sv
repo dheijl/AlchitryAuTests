@@ -15,10 +15,24 @@
 //   0x82    write                          1-0-8
 //   0x8B    read                           1-0-8
 //
-// These are the usual SPI flash opcodes for those line counts. Because the
-// opcode itself says how many lines the data uses, the bus width needs no
-// separate setting here. Any other opcode is ignored (the Au never drives
-// the bus and the data is discarded).
+//   loopback (Nucleo_OSPI's r<n> test), opcode + 0x10:
+//   0x12    loop write                     1-0-1
+//   0x13    loop read                      1-0-1, data on IO1
+//   0x42    loop write                     1-0-4
+//   0x7B    loop read                      1-0-4
+//   0x92    loop write                     1-0-8
+//   0x9B    loop read                      1-0-8
+//
+// The first six are the usual SPI flash opcodes for those line counts.
+// Because the opcode itself says how many lines the data uses, the bus width
+// needs no separate setting here. Any other opcode is ignored (the Au never
+// drives the bus and the data is discarded).
+//
+// A loop write stores its data in the receive buffer like a write, but sets
+// neither last_wr nor last_rd, so the system side doesn't echo it to the
+// serial port (which would take 2.6 ms for 256 bytes at 1 Mbaud). A loop
+// read returns the receive buffer from address 0, i.e. what the last write
+// stored, with no 0xFF filler (beyond 256 bytes it wraps around).
 //
 // Reads return the transmit buffer (tx_len bytes from address 0), then 0xFF.
 // Writes go to the receive buffer from address 0 (at most 256 bytes are
@@ -90,6 +104,7 @@ module ospi_peripheral #(
     localparam logic [7:0] OP_READ_4  = 8'h6B;
     localparam logic [7:0] OP_WRITE_8 = 8'h82;
     localparam logic [7:0] OP_READ_8  = 8'h8B;
+    localparam logic [7:0] OP_LOOP    = 8'h10;  // added for the loopback opcodes
 
     typedef enum logic [1:0] { W1, W4, W8 } width_t;
 
@@ -203,6 +218,7 @@ module ospi_peripheral #(
     logic [6:0] wsh     = '0;       // write: slices of the current byte so far
     logic [7:0] rd_byte = 8'hff;    // read: the byte being sent
     logic [8:0] rd_addr = '0;       // read: the next byte to load
+    logic       loop    = 1'b0;     // loopback opcode: read the receive buffer
 
     logic [7:0] op;
     assign op = {ishift, io_q[0]};
@@ -216,9 +232,11 @@ module ospi_peripheral #(
         endcase
     end
 
-    // read: the next byte from the transmit buffer, 0xFF after tx_len bytes
+    // read: the next byte from the transmit buffer, 0xFF after tx_len bytes,
+    // or for a loop read from the receive buffer
     logic [7:0] tx_byte;
-    assign tx_byte = rd_addr < {1'b0, tx_len} ? tx_mem[rd_addr[7:0]] : 8'hff;
+    assign tx_byte = loop ? rx_mem[rd_addr[7:0]]
+                   : rd_addr < {1'b0, tx_len} ? tx_mem[rd_addr[7:0]] : 8'hff;
 
     // read: load the next byte at this edge (the slice launched at the next
     // falling edge is its first)
@@ -261,6 +279,7 @@ module ospi_peripheral #(
                     dcnt   <= 4'(DUMMY - 1);
                     if (ibit == 3'd7) begin
                         phase <= SKIP;
+                        loop  <= 1'b0;
                         case (op)
                             OP_WRITE_1: begin phase <= WR;        width <= W1; last_wr <= 1'b1; end
                             OP_WRITE_4: begin phase <= WR;        width <= W4; last_wr <= 1'b1; end
@@ -268,6 +287,13 @@ module ospi_peripheral #(
                             OP_READ_1:  begin phase <= DUMMY_CYC; width <= W1; last_rd <= 1'b1; end
                             OP_READ_4:  begin phase <= DUMMY_CYC; width <= W4; last_rd <= 1'b1; end
                             OP_READ_8:  begin phase <= DUMMY_CYC; width <= W8; last_rd <= 1'b1; end
+                            // loopback: no last_wr / last_rd, see the top of this file
+                            OP_WRITE_1 + OP_LOOP: begin phase <= WR;        width <= W1; end
+                            OP_WRITE_4 + OP_LOOP: begin phase <= WR;        width <= W4; end
+                            OP_WRITE_8 + OP_LOOP: begin phase <= WR;        width <= W8; end
+                            OP_READ_1 + OP_LOOP:  begin phase <= DUMMY_CYC; width <= W1; loop <= 1'b1; end
+                            OP_READ_4 + OP_LOOP:  begin phase <= DUMMY_CYC; width <= W4; loop <= 1'b1; end
+                            OP_READ_8 + OP_LOOP:  begin phase <= DUMMY_CYC; width <= W8; loop <= 1'b1; end
                             default: ;
                         endcase
                     end

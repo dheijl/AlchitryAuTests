@@ -62,6 +62,8 @@ the SDR firmware gets no answer from this design instead of garbage:
 | -------------------- | ------ | ------- | ------- | ------------ | ------------------------------- |
 | read (Au -> Nucleo)  | `0x0D` | `0x6D`  | `0x8D`  | 8            | the line, then 0xFF             |
 | write (Nucleo -> Au) | `0x0E` | `0x3E`  | `0x8E`  | 0            | up to 256 bytes kept, + padding |
+| loop read            | `0x1D` | `0x7D`  | `0x9D`  | 8            | what the last write stored      |
+| loop write           | `0x1E` | `0x4E`  | `0x9E`  | 0            | as write, but no echo, no DRQ   |
 
 - Per CLK cycle: 8 lines carry 2 bytes, 4 lines 1 byte (high nibble on the
   rising edge), 1 line 2 bits (write on IO0, read on IO1).
@@ -75,6 +77,11 @@ the SDR firmware gets no answer from this design instead of garbage:
   more cycle than the data needs: 1 extra byte, 2 on 8 lines (to keep the
   length even, which octal DTR needs). The padding is never stored.
 - `DUMMY` (8) in `alchitry_top.sv` must match the Nucleo's `d<n>`, as before.
+- **Loopback** (opcode + 0x10, for `loop_test.py`): a loop write stores
+  its data in the receive buffer like a write, but the Au doesn't echo it
+  to the serial port or raise DRQ. A loop read returns the receive buffer
+  from address 0 (no 0xFF filler). Any write (loop or not) overwrites what
+  a loop read returns.
 
 ## Design
 
@@ -113,6 +120,7 @@ Only `src/ospi_peripheral.sv` differs from `../nucleo_ospi` in substance;
 | `./flash.sh [-r]`                          | load the .bin with the Alchitry loader (`-r`: RAM only)                                     |
 | `./sim.sh`                                 | xsim testbench `sim/tb_top.sv`                                                              |
 | `./serial_test.py -n 100 -i f50,l8,q0,y40` | round trip with READ and WRITE checks; `-i` sets up the Nucleo first                        |
+| `./loop_test.py -n 100000 -i f100,l8,q1,y64` | loopback test run by the Nucleo at bus speed; only errors come back                       |
 
 `serial_test.py -i` takes the Nucleo_OSPI_DTR settings: `f<MHz>`, `l<n>`,
 `q<n>` (DQS), `y<n>` and `k<n>` (delay block unit and tap), `d<n>`,
@@ -129,6 +137,35 @@ With `e1` in `-i` the Nucleo writes back the bytes it just read instead
 of its fox text, so `--random` data goes through the write path too (the
 WRITE check compares the Au's echo with the Nucleo's "TX:" line).
 
+### `loop_test.py`: loopback at bus speed
+
+`serial_test.py` is limited by the serial ports: about 0.1 s per line,
+mostly the Nucleo printing its "TX:"/"RX:" hex at 115200 baud. In
+`loop_test.py` the Nucleo does the test itself (`r<n>` in
+Nucleo_OSPI_DTR): per transfer it writes pseudo-random data with a loop
+write, reads it back with a loop read and compares. Only error lines, a
+progress line per second and a summary come back, so a run goes at bus
+speed, many thousands of transfers per second instead of about 10. It
+tests the OCTOSPI link only; `serial_test.py` still covers the whole path
+from the PC through the Au's serial port.
+
+- `-i` takes the same settings as `serial_test.py`; `--length` (even,
+  2..256, default 256) is the bytes per transfer, `--seed` selects the
+  data (transfer i gets the same data for the same seed and length).
+- On a mismatch the Nucleo reads a second time. `READ`: the second read
+  was right. `WRITE`: both reads returned the same wrong data: the Au stored
+  it wrong, or a read error that repeats exactly because the second read
+  sends the same bytes. On hardware the latter was common (SDR 100 MHz
+  `y20`/`y40`: "WRITE" errors that a larger `y` removed), so treat the
+  class as a hint. `READ2`: both reads wrong, differently. `XFER`:
+  the OCTOSPI transfer failed (HAL error).
+- Each error line has the number of wrong bytes, the first one, and the
+  bits that were wrong (ORed over all bytes), which the script turns into
+  IO lines for 4 and 8 lines. `--dump` adds the bytes read, written and
+  read again, in hex.
+- `--max-errors` (default 100) stops a run that fails everywhere; Ctrl-C
+  stops it and still prints the summary.
+
 The testbench runs the serial_test.py sequence for 1, 4 and 8 lines, without
 and with DQS:
 
@@ -136,10 +173,12 @@ and with DQS:
   the padding cycle,
 - reads without DQS are sampled half a cycle after the Au sends them, reads
   with DQS a quarter cycle after each DQS edge,
+- a loopback round per width (loop write, two loop reads, nothing on the
+  serial port, no DRQ), 256 bytes for 8 lines,
 - a 196-byte read and 256-byte write round fills the echo FIFO, and a last
   round puts NCS glitches in a read and a write.
 
-All 8 rounds pass (with the unisims IDDR/ODDR/IDELAY models).
+All 11 rounds pass (with the unisims IDDR/ODDR/IDELAY models).
 
 ## Timing (from `timing.sh`)
 
@@ -523,6 +562,48 @@ more than the maximum (`y128`), but there the window is wide (10 MHz works
 with `y64`). The ramp-data settings at 100-110 MHz (`y60`, `y52`) are higher:
 they are the centres of the ramp-data windows.
 
+### Loopback runs with `loop_test.py` (2026-12-06)
+
+`loop_test.py` checks far more data than `serial_test.py` could: 256 random
+bytes written and read back per transfer, about 17,800 transfers/s (setup C,
+`l8 q1 k1`, seed 1):
+
+| CLK     | `y`   | transfers | bad | per transfer | READ / WRITE |
+| ------- | ----- | --------- | --- | ------------ | ------------ |
+| 80 MHz  | `y56` | 100,000   | 7   | 7e-5         | 0 / 7        |
+| 80 MHz  | `y68` | 100,000   | 1   | 1e-5         | 0 / 1        |
+| 80 MHz  | `y80` | 2 x 1,000,000 (seeds 1, 7) | 0 | < 1e-6 | 0 / 0   |
+| 80 MHz  | `y92` | 100,000   | 9   | 9e-5         | 6 / 3        |
+| 90 MHz  | `y64` | 261,030   | 47  | 1.8e-4       | 12 / 35      |
+| 100 MHz | `y50` | 37,015    | 51  | 1.4e-3       | 9 / 42       |
+
+**The 80 MHz window is narrow over long runs: about `y72..y88`**, not the
+`y48..y92` of the 1000-line runs, which can't see error rates of 1e-5.
+`y56`/`y68` fail on IO0/IO7 (early side), `y92` on IO1 (`FD` read as `FF`,
+late side); `y80` is the middle. The `y56` failures include transfers
+12082, 14362, 52830, 57805 and 96437, the same ones that failed at 90 MHz
+`y64`, all classed WRITE. A larger `y` removes them, so they are read
+errors (sampling too early) that repeat with the same data: the 90 MHz
+errors were probably mostly reads too.
+
+- 80 MHz `y80`: 2 x 256 MB each way without an error (8e9 bits).
+- 90 MHz: the "2 x 10000 lines clean" with `serial_test.py` was luck: at
+  1.8e-4 per transfer a 10000-line run expects only one or two bad lines.
+- Every error is one wrong bit in one byte, spread over IO0, IO1, IO4,
+  IO5, IO6 and IO7 (IO0 and IO7 most often, IO2 and IO3 never).
+- Most errors were classed WRITE, but that class is not reliable: SDR at
+  100 MHz later showed WRITE-classed errors at `y20`/`y40` that went away
+  with a larger `y`, which only moves the read sampling. They were read
+  errors that repeat exactly, because the second read sends the same bytes
+  (`../nucleo_ospi/README.md`, "Delay window at 100 MHz"). So these errors
+  may be reads, writes or both.
+- They depend on the data: transfers 12082, 12500 and 14362 and 36152
+  failed the same way at 90 and at 100 MHz.
+
+Not pursued further: on this jumper wire setup **80 MHz is the realistic
+limit**. 90 MHz may or may not work, depending on the wiring, the board and
+the temperature.
+
 ### Recommended settings per CLK rate
 
 | CLK     | MB/s | settings (`l8 q1`, `w196`) | likely window | data | setup | basis |
@@ -531,9 +612,9 @@ they are the centres of the ramp-data windows.
 | 50 MHz  | 100  | `q0 k1 y64`                | `y32..y128`   | ramp | A | 50 lines each |
 | 70 MHz  | 140  | `k1 y96`                   | `y88..y104`   | random | A | 10000 |
 | 75 MHz  | 150  | `k1 y88`                   | `y76..y100`   | random | B | 2 x 10000 |
-| 80 MHz  | 160  | `k1 y80` (centre ~`y72`)   | `y48..y92` (early edge below `y48`) | random | C | `y80` 2 x 10000; `y48..y88` 1000 each |
-| 90 MHz  | 180  | **`k1 y64`**               | ~`y62..y68` (`y60` ~1e-3 on IO7, `y72` 3/1000 on IO1/4/5) | random | C | 2 x 10000 |
-| 100 MHz | 200  | `k1 y62`                   | `y48..y76`    | ramp only; random best 185/200 | A | 1000 |
+| 80 MHz  | 160  | **`k1 y80`**               | `y72..y88` in long runs (`y48..y92` in 1000-line runs) | random | C | `y80` 2 x 10000 lines, 2 x 1,000,000 loop transfers clean; `y68`, `y92` ~1e-5..1e-4 |
+| 90 MHz  | 180  | `k1 y64`                   | none: 1.8e-4 errors per transfer | random | C | 2 x 10000 lines; 261,030 loop transfers: 47 bad |
+| 100 MHz | 200  | `k1 y62`                   | `y48..y76`    | ramp only; random best 185/200; loop `y50` 1.4e-3 | A (loop: C) | 1000 |
 | 110 MHz | 220  | `k1 y52`                   | `y48..y56`    | ramp only; random best 178/200 | A | 2 x 10000 |
 | 120 MHz | -    | fails (WRITE and READ)     | -             | - | A | - |
 
@@ -546,18 +627,19 @@ are checked with random data too; lines are 196 bytes from 75 MHz on.
   are probably wider now.
 - 100 and 110 MHz were not tried with random data after the GND change.
   Given what it did at 80-90 MHz, that is worth a sweep (start at `y48..y56`).
-- 90 MHz has little margin (a few `y` steps over long runs); 80 MHz has
-  40+ steps. For something that has to keep working over temperature, use
-  80 MHz.
+- 80 MHz is the realistic limit: no error in 2 x 1,000,000 loop
+  transfers at `y80`, with about 8 `y` steps of margin each way (`y68` and
+  `y92` already show 1e-5..1e-4). 90 MHz may or may not work, depending on the
+  wiring (see "Loopback runs" above).
 
 ## What this means in practice
 
 Findings from one board at one temperature, on jumper wires, with an FPGA
-as the OSPI device (results under "Bring-up" above). In short: octal DTR works, but with any
-data up to about 90 MHz with DQS (180 MB/s) on this wiring, after adding one
-GND wire twisted with IO3 (75 MHz without it). 100-110 MHz passes long runs
-with friendly data and failed with random data (not retried since the GND
-change).
+as the OSPI device (results under "Bring-up" above). In short: octal DTR works, with any
+data, up to 80 MHz with DQS (160 MB/s) on this wiring, after adding one GND
+wire twisted with IO3 (75 MHz without it). 90 MHz may or may not work
+depending on the wiring (1.8e-4 errors per transfer here). 100-110 MHz
+passes long runs with friendly data and fails with random data.
 
 **1. Use DQS for reads.** Without DQS the H7 samples on its own clock, after
 the round trip CLK out -> device clock-to-out (3-8 ns on the Au) -> wires
@@ -589,8 +671,8 @@ from 10 cm jumper wires with a few GND wires:
   samples all lines at one moment.
 
 With the original GND wires these windows didn't overlap at 80 MHz and up.
-One extra GND wire, twisted with IO3, changed that: 80 MHz got a window of
-40+ `y` steps and 90 MHz a narrow one. Ground is the weak point of a jumper
+One extra GND wire, twisted with IO3, changed that: 80 MHz got a window
+(about `y72..y88` over millions of transfers) and 90 MHz almost none. Ground is the weak point of a jumper
 wire setup. On a real board: solid
 ground plane, short equal-length traces, ground between the signals, series
 termination; then the 100+ MHz the H7 is rated for becomes realistic.
@@ -608,7 +690,9 @@ random data (Nucleo `e1`: write back what was read) writes were clean at
 70 MHz (1000 lines), 75, 80 and 90 MHz (2 x 10000 lines each) and 100 MHz (438 lines, while reads failed 1 line in
 15), and failed 3 lines in 1000 at 110 MHz: a 0 read as 1 on IO4/IO5. With
 the fox text they had passed up to 110 MHz; at 120 MHz the FPGA's input
-timing was the limit, not the H7.
+timing was the limit, not the H7. The much longer `loop_test.py` runs
+found errors at 90 and 100 MHz too, but can't reliably say in which
+direction (see "Loopback runs").
 
 **6. 999/1000 is not a pass for a product.** One failing line in 1000 is a
 1e-3 error rate. A product needs zero errors over billions of transfers,
@@ -621,9 +705,12 @@ a chip-select glitch filter). An FPGA's clock-to-out (3-8 ns) is much worse
 than a memory chip's, so an FPGA peripheral needs DQS even more.
 
 Bottom line: on jumper wires with an extra GND wire twisted with IO3, octal
-DTR with DQS is reliable for any data at 80 MHz (`k1 y80`, window
-`y48..y92`) and works at 90 MHz (`k1 y64`, a window of a few steps), both
-2 x 10000 random lines clean, reads and writes. Settings for every rate
+DTR with DQS is reliable for any data at 80 MHz (`k1 y80`, window about
+`y72..y88`, 2 x 1,000,000 random 256-byte loop transfers without an
+error).
+That is the realistic limit of this setup. 90 MHz (`k1 y64`) may or may
+not work depending on the wiring: it passed 2 x 10000 random lines, but
+the loop test found 1.8e-4 errors per transfer. Settings for every rate
 tried: "Recommended settings per CLK rate" above. For another rate, start at
 `y = 10500 / f(MHz) - 54` and sweep. The higher rates need a proper board,
 not other settings.

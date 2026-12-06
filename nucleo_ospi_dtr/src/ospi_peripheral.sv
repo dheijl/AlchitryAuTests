@@ -18,10 +18,24 @@
 //   0x8E    write                          1-0-8D
 //   0x8D    read                           1-0-8D
 //
+//   loopback (Nucleo_OSPI_DTR's r<n> test), opcode + 0x10:
+//   0x1E    loop write                     1-0-1D
+//   0x1D    loop read                      1-0-1D, data on IO1
+//   0x4E    loop write                     1-0-4D
+//   0x7D    loop read                      1-0-4D
+//   0x9E    loop write                     1-0-8D
+//   0x9D    loop read                      1-0-8D
+//
 // These are made-up opcodes (only 0x0D is a flash DTR read), different from
 // the SDR ones so that an SDR controller gets no answer instead of garbage.
 // Any other opcode is ignored (the Au never drives the bus and the data is
 // discarded).
+//
+// A loop write stores its data in the receive buffer like a write, but sets
+// neither last_wr nor last_rd, so the system side doesn't echo it to the
+// serial port (which would take 2.6 ms for 256 bytes at 1 Mbaud). A loop
+// read returns the receive buffer from address 0, i.e. what the last write
+// stored, with no 0xFF filler (beyond 256 bytes it wraps around).
 //
 // Writes: the controller must send one more CLK cycle than the data needs
 // (Nucleo_OSPI_DTR adds 2 bytes on 8 lines, 1 byte on 4 or 1 line). A
@@ -116,6 +130,7 @@ module ospi_peripheral #(
     localparam logic [7:0] OP_READ_4  = 8'h6D;
     localparam logic [7:0] OP_WRITE_8 = 8'h8E;
     localparam logic [7:0] OP_READ_8  = 8'h8D;
+    localparam logic [7:0] OP_LOOP    = 8'h10;  // added for the loopback opcodes
 
     typedef enum logic [1:0] { W1, W4, W8 } width_t;
 
@@ -274,6 +289,7 @@ module ospi_peripheral #(
     logic [7:0] rd_b0   = 8'hff;    // read: the byte(s) being sent
     logic [7:0] rd_b1   = 8'hff;
     logic [8:0] rd_addr = '0;       // read: the next byte to load
+    logic       loop    = 1'b0;     // loopback opcode: read the receive buffer
 
     logic [7:0] op;
     assign op = {ishift, in_r[0]};
@@ -281,13 +297,20 @@ module ospi_peripheral #(
     logic last_sl;                  // this cycle completes a byte
     assign last_sl = width != W1 || sl == 2'd3;
 
-    // read: the next byte(s) from the transmit buffer, 0xFF after tx_len
+    // read: the next byte(s) from the transmit buffer, 0xFF after tx_len,
+    // or for a loop read from the receive buffer
     logic [8:0] rd_next;
     logic [7:0] tx_b0, tx_b1;
+    logic [7:0] lp_b0, lp_b1;
+    logic [7:0] src_b0, src_b1;
     assign rd_next = rd_addr + 9'd1;
     assign tx_b0 = rd_addr < {1'b0, tx_len}
                  ? (rd_addr[0] ? tx_odd[rd_addr[7:1]] : tx_even[rd_addr[7:1]]) : 8'hff;
     assign tx_b1 = rd_next < {1'b0, tx_len} ? tx_odd[rd_addr[7:1]] : 8'hff;   // 8 lines: rd_addr is even
+    assign lp_b0 = rd_addr[0] ? rx_odd[rd_addr[7:1]] : rx_even[rd_addr[7:1]];
+    assign lp_b1 = rx_odd[rd_addr[7:1]];
+    assign src_b0 = loop ? lp_b0 : tx_b0;
+    assign src_b1 = loop ? lp_b1 : tx_b1;
 
     // read: load the next byte(s) at this edge (the cycle launched at the
     // next falling edge is the first to use them)
@@ -345,6 +368,7 @@ module ospi_peripheral #(
                     if (ibit == 3'd7) begin
                         dbg_op <= op;   // DEBUG
                         phase <= SKIP;
+                        loop  <= 1'b0;
                         case (op)
                             OP_WRITE_1: begin phase <= WR;        width <= W1; last_wr <= 1'b1; end
                             OP_WRITE_4: begin phase <= WR;        width <= W4; last_wr <= 1'b1; end
@@ -352,6 +376,13 @@ module ospi_peripheral #(
                             OP_READ_1:  begin phase <= DUMMY_CYC; width <= W1; last_rd <= 1'b1; end
                             OP_READ_4:  begin phase <= DUMMY_CYC; width <= W4; last_rd <= 1'b1; end
                             OP_READ_8:  begin phase <= DUMMY_CYC; width <= W8; last_rd <= 1'b1; end
+                            // loopback: no last_wr / last_rd, see the top of this file
+                            OP_WRITE_1 + OP_LOOP: begin phase <= WR;        width <= W1; end
+                            OP_WRITE_4 + OP_LOOP: begin phase <= WR;        width <= W4; end
+                            OP_WRITE_8 + OP_LOOP: begin phase <= WR;        width <= W8; end
+                            OP_READ_1 + OP_LOOP:  begin phase <= DUMMY_CYC; width <= W1; loop <= 1'b1; end
+                            OP_READ_4 + OP_LOOP:  begin phase <= DUMMY_CYC; width <= W4; loop <= 1'b1; end
+                            OP_READ_8 + OP_LOOP:  begin phase <= DUMMY_CYC; width <= W8; loop <= 1'b1; end
                             default: ;
                         endcase
                     end
@@ -376,8 +407,8 @@ module ospi_peripheral #(
             endcase
 
             if (load) begin
-                rd_b0   <= tx_b0;
-                rd_b1   <= tx_b1;
+                rd_b0   <= src_b0;
+                rd_b1   <= src_b1;
                 rd_addr <= rd_addr + (width == W8 ? 9'd2 : 9'd1);
             end
         end
