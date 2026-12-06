@@ -264,10 +264,17 @@ the opcodes (no echo after the first line, READ all 0xFF).
 | 75 MHz | 8       | `q0` | `k2` `y84..y104`                | 100/100 each                               |
 | 75 MHz | 8       | `q0` | `k2` `y108` / `y112` / `y128`   | 98/100, 23/50, 0/50 (too late)             |
 
-At 75 MHz with `k1` (`y64`) writes and echo are fine; READ byte 0 is always
-0xFF (the preamble cycle) and other bytes have bits from the neighbouring
-byte: the Nucleo samples too early, so more delay is needed than `y128` at
-tap 1. With `k2` the passing window is `y84..y104` (centre about `y94`).
+75 MHz without DQS (`q0`), tap `k1`: every `y` from `y0` to `y128` fails,
+and only the reads fail (writes and the serial echo are fine). The read
+errors show the Nucleo samples too early:
+
+- READ byte 0 is always 0xFF: the Nucleo samples the preamble, the cycle
+  before the data, in which the Au already drives the bus but with 0xFF.
+- The other bytes contain bits of the byte before them.
+
+So the delay has to be longer than `y128` gives at tap 1. Tap `k2` gives
+about twice the delay for the same `y`, and with it reads pass from `y84`
+to `y104` (centre about `y94`).
 
 Press the Au reset button before a sweep, and again after a sweep that
 fails everywhere (a failed exchange can leave the Au stuck).
@@ -573,6 +580,7 @@ bytes written and read back per transfer, about 17,800 transfers/s (setup C,
 | 80 MHz  | `y56` | 100,000   | 7   | 7e-5         | 0 / 7        |
 | 80 MHz  | `y68` | 100,000   | 1   | 1e-5         | 0 / 1        |
 | 80 MHz  | `y80` | 2 x 1,000,000 (seeds 1, 7) | 0 | < 1e-6 | 0 / 0   |
+| 80 MHz  | `y80` | 48,580,114 (seed 3, 46 min) | 0 | < 6e-8 | 0 / 0  |
 | 80 MHz  | `y92` | 100,000   | 9   | 9e-5         | 6 / 3        |
 | 90 MHz  | `y64` | 261,030   | 47  | 1.8e-4       | 12 / 35      |
 | 100 MHz | `y50` | 37,015    | 51  | 1.4e-3       | 9 / 42       |
@@ -612,7 +620,7 @@ the temperature.
 | 50 MHz  | 100  | `q0 k1 y64`                | `y32..y128`   | ramp | A | 50 lines each |
 | 70 MHz  | 140  | `k1 y96`                   | `y88..y104`   | random | A | 10000 |
 | 75 MHz  | 150  | `k1 y88`                   | `y76..y100`   | random | B | 2 x 10000 |
-| 80 MHz  | 160  | **`k1 y80`**               | `y72..y88` in long runs (`y48..y92` in 1000-line runs) | random | C | `y80` 2 x 10000 lines, 2 x 1,000,000 loop transfers clean; `y68`, `y92` ~1e-5..1e-4 |
+| 80 MHz  | 160  | **`k1 y80`**               | `y72..y88` in long runs (`y48..y92` in 1000-line runs) | random | C | `y80` 2 x 10000 lines, 2 x 1,000,000 and 48,580,114 (46 min) loop transfers clean; `y68`, `y92` ~1e-5..1e-4 |
 | 90 MHz  | 180  | `k1 y64`                   | none: 1.8e-4 errors per transfer | random | C | 2 x 10000 lines; 261,030 loop transfers: 47 bad |
 | 100 MHz | 200  | `k1 y62`                   | `y48..y76`    | ramp only; random best 185/200; loop `y50` 1.4e-3 | A (loop: C) | 1000 |
 | 110 MHz | 220  | `k1 y52`                   | `y48..y56`    | ramp only; random best 178/200 | A | 2 x 10000 |
@@ -628,7 +636,8 @@ are checked with random data too; lines are 196 bytes from 75 MHz on.
 - 100 and 110 MHz were not tried with random data after the GND change.
   Given what it did at 80-90 MHz, that is worth a sweep (start at `y48..y56`).
 - 80 MHz is the realistic limit: no error in 2 x 1,000,000 loop
-  transfers at `y80`, with about 8 `y` steps of margin each way (`y68` and
+  transfers at `y80`, nor in a 46-minute run of 48.6 million (12.4 GB each
+  way, error rate below about 1.5e-11 per bit), with about 8 `y` steps of margin each way (`y68` and
   `y92` already show 1e-5..1e-4). 90 MHz may or may not work, depending on the
   wiring (see "Loopback runs" above).
 
@@ -706,7 +715,7 @@ than a memory chip's, so an FPGA peripheral needs DQS even more.
 
 Bottom line: on jumper wires with an extra GND wire twisted with IO3, octal
 DTR with DQS is reliable for any data at 80 MHz (`k1 y80`, window about
-`y72..y88`, 2 x 1,000,000 random 256-byte loop transfers without an
+`y72..y88`, 48.6 million random 256-byte loop transfers in 46 minutes, plus 2 x 1,000,000, without an
 error).
 That is the realistic limit of this setup. 90 MHz (`k1 y64`) may or may
 not work depending on the wiring: it passed 2 x 10000 random lines, but
