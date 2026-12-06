@@ -15,7 +15,10 @@ text, which the Au echoes to the serial port.
 
 The test setup: the NUCLEO-H723ZG (left) wired to the Alchitry Au with a
 Br breakout board on top (right), jumper wires for the signals and several
-GND wires. "What this means in practice" at the end covers what wiring
+GND wires. Until 2026-12-06 an unused Ft board sat between the Au and the
+Br; since then the Br is directly on the Au (the 75 MHz results below),
+and one more GND wire (a free GND pin on the Br to a GND pin on the Nucleo's
+Morpho header) is twisted with the IO3 wire (the 80-90 MHz results). "What this means in practice" at the end covers what wiring
 like this does at 100+ MHz.
 
 Why DTR without DQS first, and DQS as an option: see "Why no DQS yet" in
@@ -26,20 +29,20 @@ Why DTR without DQS first, and DQS as an option: see "Why no DQS yet" in
 The same as `../nucleo_ospi` (all Au pins in bank 14, IO2 on the Nucleo's
 PF7), plus DQS:
 
-| Signal | Au Br pin | FPGA pin | Nucleo pin | Nucleo header        |
-| ------ | --------- | -------- | ---------- | -------------------- |
-| CLK    | C45       | N11      | PF10       | CN9-11               |
-| NCS    | A2        | T8       | PG6        | CN10-13              |
-| DRQ    | A8        | R8       | PE14       | CN10-8               |
-| IO0    | A6        | R5       | PD11       | CN10-23              |
-| IO1    | A9        | P8       | PD12       | CN10-21              |
-| IO2    | A3        | T7       | PF7        | CN9-26               |
-| IO3    | A5        | T5       | PD13       | CN10-19              |
-| IO4    | C42       | N13      | PE7        | CN10-20              |
-| IO5    | C43       | P13      | PE8        | CN10-18              |
-| IO6    | C48       | P10      | PE9        | CN10-4               |
-| IO7    | C49       | P11      | PE10       | CN10-24              |
-| DQS    | C9        | R10      | PB2        | CN10-15              |
+| Signal | Au Br pin | FPGA pin | Nucleo pin | Nucleo header                            |
+| ------ | --------- | -------- | ---------- | ---------------------------------------- |
+| CLK    | C45       | N11      | PF10       | CN9-11                                   |
+| NCS    | A2        | T8       | PG6        | CN10-13                                  |
+| DRQ    | A8        | R8       | PE14       | CN10-8                                   |
+| IO0    | A6        | R5       | PD11       | CN10-23                                  |
+| IO1    | A9        | P8       | PD12       | CN10-21                                  |
+| IO2    | A3        | T7       | PF7        | CN9-26                                   |
+| IO3    | A5        | T5       | PD13       | CN10-19                                  |
+| IO4    | C42       | N13      | PE7        | CN10-20                                  |
+| IO5    | C43       | P13      | PE8        | CN10-18                                  |
+| IO6    | C48       | P10      | PE9        | CN10-4                                   |
+| IO7    | C49       | P11      | PE10       | CN10-24                                  |
+| DQS    | C9        | R10      | PB2        | CN10-15                                  |
 | GND    | GND       |          |            | CN10-5, 17, 22, 27; CN9-12 (next to CLK) |
 
 - DQS is only needed for `q1` on the Nucleo. The Au drives it during every
@@ -55,10 +58,10 @@ first; the opcode gives the data width. The data phase is DTR. The opcodes
 are made up (only 0x0D is a flash DTR read) and differ from the SDR ones, so
 the SDR firmware gets no answer from this design instead of garbage:
 
-| Transaction           | 1 line | 4 lines | 8 lines | Dummy cycles | Data                    |
-| --------------------- | ------ | ------- | ------- | ------------ | ----------------------- |
-| read (Au -> Nucleo)   | `0x0D` | `0x6D`  | `0x8D`  | 8            | the line, then 0xFF     |
-| write (Nucleo -> Au)  | `0x0E` | `0x3E`  | `0x8E`  | 0            | up to 256 bytes kept, + padding |
+| Transaction          | 1 line | 4 lines | 8 lines | Dummy cycles | Data                            |
+| -------------------- | ------ | ------- | ------- | ------------ | ------------------------------- |
+| read (Au -> Nucleo)  | `0x0D` | `0x6D`  | `0x8D`  | 8            | the line, then 0xFF             |
+| write (Nucleo -> Au) | `0x0E` | `0x3E`  | `0x8E`  | 0            | up to 256 bytes kept, + padding |
 
 - Per CLK cycle: 8 lines carry 2 bytes, 4 lines 1 byte (high nibble on the
   rising edge), 1 line 2 bits (write on IO0, read on IO1).
@@ -103,13 +106,13 @@ Only `src/ospi_peripheral.sv` differs from `../nucleo_ospi` in substance;
 
 ## Scripts
 
-| Script            | What it does                                                    |
-| ----------------- | --------------------------------------------------------------- |
-| `./build.sh [-t] [-f]` | Vivado batch build to `vivado/`; `-t` timing, `-f` flash   |
-| `./timing.sh`     | slack table for CLK = 50..140 MHz, read clock-to-out, delay window, DQS skew (`timing.tcl`) |
-| `./flash.sh [-r]` | load the .bin with the Alchitry loader (`-r`: RAM only)         |
-| `./sim.sh`        | xsim testbench `sim/tb_top.sv`                                  |
-| `./serial_test.py -n 100 -i f50,l8,q0,y40` | round trip with READ and WRITE checks; `-i` sets up the Nucleo first |
+| Script                                     | What it does                                                                                |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------- |
+| `./build.sh [-t] [-f]`                     | Vivado batch build to `vivado/`; `-t` timing, `-f` flash                                    |
+| `./timing.sh`                              | slack table for CLK = 50..140 MHz, read clock-to-out, delay window, DQS skew (`timing.tcl`) |
+| `./flash.sh [-r]`                          | load the .bin with the Alchitry loader (`-r`: RAM only)                                     |
+| `./sim.sh`                                 | xsim testbench `sim/tb_top.sv`                                                              |
+| `./serial_test.py -n 100 -i f50,l8,q0,y40` | round trip with READ and WRITE checks; `-i` sets up the Nucleo first                        |
 
 `serial_test.py -i` takes the Nucleo_OSPI_DTR settings: `f<MHz>`, `l<n>`,
 `q<n>` (DQS), `y<n>` and `k<n>` (delay block unit and tap), `d<n>`,
@@ -128,6 +131,7 @@ WRITE check compares the Au's echo with the Nucleo's "TX:" line).
 
 The testbench runs the serial_test.py sequence for 1, 4 and 8 lines, without
 and with DQS:
+
 - the controller model writes a quarter cycle after each edge (DHQC), with
   the padding cycle,
 - reads without DQS are sampled half a cycle after the Au sends them, reads
@@ -170,8 +174,9 @@ for all 8 lines and DQS (within 0.03 ns):
 ## Bring-up
 
 Status 2026-12-06: works on the hardware, 8 lines. With random data,
-70 MHz with DQS (`q1 k1 y96`) is clean (10000/10000); 100 MHz without DQS
-and 110 MHz with DQS pass long runs with ramp data only ("Random data"
+90 MHz with DQS (`q1 k1 y64`, reads and writes) is clean (2 x 10000), after
+adding a GND wire twisted with IO3; 100 MHz without DQS
+and 110 MHz with DQS pass long runs with "ramp" data only ("Random data"
 below). The steps are kept for reference.
 
 0. Wiring: as `../nucleo_ospi`, plus DQS (Au C9 -> PB2, CN10-15). It can be
@@ -208,17 +213,17 @@ below). The steps are kept for reference.
 The firmware must be Nucleo_OSPI_DTR: with the SDR firmware the Au ignores
 the opcodes (no echo after the first line, READ all 0xFF).
 
-| CLK    | lines   | DQS  | delay           | result                                   |
-| ------ | ------- | ---- | --------------- | ---------------------------------------- |
-| 10 MHz | 1, 4, 8 | `q0` | `y0`            | 20/20 each: format confirmed             |
-| 10 MHz | 4, 1    | `q1` | `y0`            | READ fails: edge-aligned DQS needs a delay |
-| 10 MHz | 8       | `q1` | `y64 k1`        | 100/100: DQS polarity/preamble confirmed |
-| 50 MHz | 8       | `q0` | `y0` / `y16` / `y32..y128` `k1` | 0/50, 35/50, 50/50       |
-| 75 MHz | 8       | `q0` | `y0..y128` `k1` | all fail, READ only (see below)          |
-| 75 MHz | 8       | `q0` | `k2` `y32` / `y48` / `y64` | 0/50 each (too early)         |
-| 75 MHz | 8       | `q0` | `k2` `y80`      | 39/50 (early edge)                       |
-| 75 MHz | 8       | `q0` | `k2` `y84..y104` | 100/100 each                            |
-| 75 MHz | 8       | `q0` | `k2` `y108` / `y112` / `y128` | 98/100, 23/50, 0/50 (too late) |
+| CLK    | lines   | DQS  | delay                           | result                                     |
+| ------ | ------- | ---- | ------------------------------- | ------------------------------------------ |
+| 10 MHz | 1, 4, 8 | `q0` | `y0`                            | 20/20 each: format confirmed               |
+| 10 MHz | 4, 1    | `q1` | `y0`                            | READ fails: edge-aligned DQS needs a delay |
+| 10 MHz | 8       | `q1` | `y64 k1`                        | 100/100: DQS polarity/preamble confirmed   |
+| 50 MHz | 8       | `q0` | `y0` / `y16` / `y32..y128` `k1` | 0/50, 35/50, 50/50                         |
+| 75 MHz | 8       | `q0` | `y0..y128` `k1`                 | all fail, READ only (see below)            |
+| 75 MHz | 8       | `q0` | `k2` `y32` / `y48` / `y64`      | 0/50 each (too early)                      |
+| 75 MHz | 8       | `q0` | `k2` `y80`                      | 39/50 (early edge)                         |
+| 75 MHz | 8       | `q0` | `k2` `y84..y104`                | 100/100 each                               |
+| 75 MHz | 8       | `q0` | `k2` `y108` / `y112` / `y128`   | 98/100, 23/50, 0/50 (too late)             |
 
 At 75 MHz with `k1` (`y64`) writes and echo are fine; READ byte 0 is always
 0xFF (the preamble cycle) and other bytes have bits from the neighbouring
@@ -230,14 +235,14 @@ fails everywhere (a failed exchange can leave the Au stuck).
 
 #### 100 MHz, 8 lines, `q0`, `d8`
 
-| Au outputs          | delay                      | lines 1..99 OK (line 0 always fails) |
-| ------------------- | -------------------------- | ------------------------------------ |
-| SLEW FAST, DRIVE 16 | `k2` `y80..y112`           | ~0: byte 64 reads F7/FD              |
-| SLEW FAST, DRIVE 8  | `k2` `y88..y104` / `y112`  | 23..25 / 80                          |
-| SLEW SLOW, DRIVE 8  | `k2` `y100..y108` / `y112` | ~59 / 80 (byte 64 = F7)              |
-| SLEW SLOW, DRIVE 8  | `k2` **`y116`**            | **99/100**                           |
-| SLEW SLOW, DRIVE 8  | `k2` `y120` / `y124` / `y128` | 92 / 33 / 0 (too late)            |
-| SLEW SLOW, DRIVE 8  | `k3` `y72` / `y76` / **`y80`** / `y84` / `y88` | 58 / 73 / **99** / 84 / 0 |
+| Au outputs          | delay                                          | lines 1..99 OK (line 0 always fails) |
+| ------------------- | ---------------------------------------------- | ------------------------------------ |
+| SLEW FAST, DRIVE 16 | `k2` `y80..y112`                               | ~0: byte 64 reads F7/FD              |
+| SLEW FAST, DRIVE 8  | `k2` `y88..y104` / `y112`                      | 23..25 / 80                          |
+| SLEW SLOW, DRIVE 8  | `k2` `y100..y108` / `y112`                     | ~59 / 80 (byte 64 = F7)              |
+| SLEW SLOW, DRIVE 8  | `k2` **`y116`**                                | **99/100**                           |
+| SLEW SLOW, DRIVE 8  | `k2` `y120` / `y124` / `y128`                  | 92 / 33 / 0 (too late)               |
+| SLEW SLOW, DRIVE 8  | `k3` `y72` / `y76` / **`y80`** / `y84` / `y88` | 58 / 73 / **99** / 84 / 0            |
 
 So octal DTR works at 100 MHz (200 MB/s) without DQS, but the window is
 only one `y` step wide. Long runs at `k2 y116`: 999/1000 (64-byte lines),
@@ -262,13 +267,13 @@ only one `y` step wide. Long runs at `k2 y116`: 999/1000 (64-byte lines),
 
 #### 100 MHz, 8 lines, `q1` (DQS), `d8`, SLEW SLOW + DRIVE 8
 
-| delay `k1`         | lines OK (of 100, line 0 always fails) |
-| ------------------ | -------------------------------------- |
-| `y16`              | 3 (too early)                          |
-| `y32`              | 81 (byte 64 = F7, as with `q0`)        |
-| `y48`, `y64`       | **99** each                            |
-| `y80`              | 98 (one late-side bit)                 |
-| `y96..y128`        | 0 (too late)                           |
+| delay `k1`   | lines OK (of 100, line 0 always fails) |
+| ------------ | -------------------------------------- |
+| `y16`        | 3 (too early)                          |
+| `y32`        | 81 (byte 64 = F7, as with `q0`)        |
+| `y48`, `y64` | **99** each                            |
+| `y80`        | 98 (one late-side bit)                 |
+| `y96..y128`  | 0 (too late)                           |
 
 With DQS the window is several steps wide at `k1` (y48..y64, about 1 ns
 with `k1 y128` ~ 5 ns), against a single step at `k2` for `q0`.
@@ -296,25 +301,25 @@ The write-enable and read-output logic was rewritten without changing its
 function (sim: 8 rounds, 0 errors; timing table above from this build).
 On the hardware:
 
-| CLK     | lines   | DQS  | delay    | length | result                       |
-| ------- | ------- | ---- | -------- | ------ | ---------------------------- |
-| 10 MHz  | 1, 4, 8 | `q0` | `y0`     | 64     | 20/20 each                   |
-| 10 MHz  | 8       | `q1` | `k1 y64` | 64     | 99/100 (line 0, see below)   |
-| 100 MHz | 8       | `q0` | `k2 y116`| 196    | **1000/1000**                |
-| 100 MHz | 8       | `q0` | `k2 y116`| 64     | **1000/1000**                |
-| 110 MHz | 8       | `q1` | `k1 y60` | 196    | **100/100**                  |
+| CLK     | lines   | DQS  | delay     | length | result                     |
+| ------- | ------- | ---- | --------- | ------ | -------------------------- |
+| 10 MHz  | 1, 4, 8 | `q0` | `y0`      | 64     | 20/20 each                 |
+| 10 MHz  | 8       | `q1` | `k1 y64`  | 64     | 99/100 (line 0, see below) |
+| 100 MHz | 8       | `q0` | `k2 y116` | 196    | **1000/1000**              |
+| 100 MHz | 8       | `q0` | `k2 y116` | 64     | **1000/1000**              |
+| 110 MHz | 8       | `q1` | `k1 y60`  | 196    | **100/100**                |
 
 With the Nucleo reflashed (2-byte warmup read), line 0 passes at 100 and
 110 MHz, but still failed at 10 MHz with DQS. Nucleo_OSPI_DTR's `w<n>`
 sets the warmup length (even, 0..196, `w0` = off); with it:
 
-| CLK     | DQS  | delay    | warmup | line 0 |
-| ------- | ---- | -------- | ------ | ------ |
-| 10 MHz  | `q1` | `k1 y64` | `w0`   | fails  |
-| 10 MHz  | `q1` | `k1 y64` | `w2`   | fails  |
+| CLK     | DQS  | delay    | warmup | line 0       |
+| ------- | ---- | -------- | ------ | ------------ |
+| 10 MHz  | `q1` | `k1 y64` | `w0`   | fails        |
+| 10 MHz  | `q1` | `k1 y64` | `w2`   | fails        |
 | 10 MHz  | `q1` | `k1 y64` | `w196` | OK (100/100) |
-| 110 MHz | `q1` | `k1 y60` | `w0`   | fails  |
-| 110 MHz | `q1` | `k1 y60` | `w2`   | OK     |
+| 110 MHz | `q1` | `k1 y60` | `w0`   | fails        |
+| 110 MHz | `q1` | `k1 y60` | `w2`   | OK           |
 
 So the warmup is needed at every rate, and 2 bytes is too short at 10 MHz
 with DQS. The default is now `w196` (one full read, once per setup). The
@@ -327,11 +332,11 @@ With `w196` as the default, line 0 included: 10 MHz `q1 k1 y64` **100/100**,
 
 Long runs, 196-byte lines:
 
-| CLK     | DQS  | delay     | result                                        |
-| ------- | ---- | --------- | --------------------------------------------- |
-| 110 MHz | `q1` | `k1 y60`  | **10000/10000** (< 3e-4 per line, 95%)        |
+| CLK     | DQS  | delay     | result                                                            |
+| ------- | ---- | --------- | ----------------------------------------------------------------- |
+| 110 MHz | `q1` | `k1 y60`  | **10000/10000** (< 3e-4 per line, 95%)                            |
 | 110 MHz | `q1` | `k1 y52`  | **10000/10000** lines 0..9999, **10000/10000** lines 20000..29999 |
-| 100 MHz | `q0` | `k2 y116` | 2 fails in ~1900 lines (lines 938, 1878), stopped |
+| 100 MHz | `q0` | `k2 y116` | 2 fails in ~1900 lines (lines 938, 1878), stopped                 |
 
 Both `q0` failures are the same as the late-side error of the earlier
 998/1000 run: READ byte 9 `0x21` -> `0x20`, IO0 only. Bytes 8 and 9 are
@@ -368,15 +373,18 @@ first); it is 0 again.
 pseudo-random bytes (all values but 0x0A; `--seed`). With DQS, `k1`,
 200-1000 lines per setting:
 
-| CLK     | `y` tried | result                                              |
-| ------- | --------- | --------------------------------------------------- |
-| 110 MHz | 32..52    | best 178/200 (`y40`); `y52` failed 30 of 51 lines   |
-| 100 MHz | 40, 52, 64 | 178, 185, 81 of 200                                |
-| 90 MHz  | 48, 64    | 195, 199 of 200                                     |
-| 80 MHz  | 56..104   | `y64..y80` 200/200 on seed 1, but seed 2: `y72` and `y80` fail 1-2 per 1000 |
-| 70 MHz  | 72..128   | `y88`, `y104` 1000/1000; `y72` 999, `y112` 997      |
+| CLK     | `y` tried  | result                                                                      |
+| ------- | ---------- | --------------------------------------------------------------------------- |
+| 110 MHz | 32..52     | best 178/200 (`y40`); `y52` failed 30 of 51 lines                           |
+| 100 MHz | 40, 52, 64 | 178, 185, 81 of 200                                                         |
+| 90 MHz  | 48, 64     | 195, 199 of 200                                                             |
+| 80 MHz  | 56..104    | `y64..y80` 200/200 on seed 1, but seed 2: `y72` and `y80` fail 1-2 per 1000 |
+| 70 MHz  | 72..128    | `y88`, `y104` 1000/1000; `y72` 999, `y112` 997                              |
 
 Long run: **70 MHz `k1 y96`, seed 3: 10000/10000** (140 MB/s).
+
+These were all with the Ft board stacked between the Au and the Br; the
+75 MHz results below are without it.
 
 Failure types (`-v` shows the bytes around each one):
 
@@ -402,23 +410,154 @@ Writes with random data (Nucleo `e1`: it writes back the bytes it just
 read, so the WRITE check compares the Au's echo with the Nucleo's "TX:"
 line, independent of read errors), seed 4, `q1 k1`:
 
-| CLK     | `y`  | lines | WRITE failures | READ failures |
-| ------- | ---- | ----- | -------------- | ------------- |
-| 10 MHz  | `y0` (`q0`) | 20 | 0           | 0             |
-| 70 MHz  | 96   | 1000  | **0**          | **0**         |
-| 100 MHz | 52   | 438   | **0**          | 29            |
-| 110 MHz | 52   | 1000  | 3 (bytes 21, 21, 109: `10`->`30`, `28`->`38`, `08`->`18`) | ~590 lines |
+| CLK     | `y`         | lines | WRITE failures                                            | READ failures |
+| ------- | ----------- | ----- | --------------------------------------------------------- | ------------- |
+| 10 MHz  | `y0` (`q0`) | 20    | 0                                                         | 0             |
+| 70 MHz  | 96          | 1000  | **0**                                                     | **0**         |
+| 100 MHz | 52          | 438   | **0**                                                     | 29            |
+| 110 MHz | 52          | 1000  | 3 (bytes 21, 21, 109: `10`->`30`, `28`->`38`, `08`->`18`) | ~590 lines    |
 
 So writes have more margin than reads (the H7 drives, with DHQC, and the
 Au samples in the middle of each transfer), but at 110 MHz random data
 finds failures there too. 70 MHz is clean in both directions.
 
+#### 75 MHz, Br directly on the Au (2026-12-06)
+
+The unused Ft board between the Au and the Br was removed, so the signals
+pass one connector pair less. Then, `q1 k1 e1 --length 196 --random`
+(reads and writes with random data, 196-byte lines):
+
+| `y` | seed | lines | result                                                                                        |
+| --- | ---- | ----- | --------------------------------------------------------------------------------------------- |
+| 72  | 3    | 1000  | 998: READ bytes 164 (`02`->`0a`) and 180 (`00`->`08`), IO3 read 1 (ground bounce, see 80 MHz) |
+| 84  | 3    | 10000 | **10000/10000**                                                                               |
+| 96  | 3    | 1000  | 1000/1000                                                                                     |
+| 104 | 3    | 1000  | fails (late side)                                                                             |
+| 88  | 2    | 10000 | **10000/10000** (150 MB/s)                                                                    |
+
+Window about `y76..y100`, centre `y88`. At 70 MHz (with the Ft board) the
+failing points were 40 steps apart (`y72`, `y112`), here 32 (`y72`,
+`y104`), with 3 times longer lines: about what the higher rate alone
+explains, so this does not show that removing the Ft board helped.
+
+#### 80 MHz, Br directly on the Au (2026-12-06)
+
+Same settings (`q1 k1 e1 --length 196 --random`):
+
+| `y` | seed | lines | result                                                                             |
+| --- | ---- | ----- | ---------------------------------------------------------------------------------- |
+| 77  | 2    | 1000  | 999: line 823 byte 104 `02`->`0a` (`f7 02 f2`): ground bounce on IO3               |
+| 80  | 2    | 1000  | **1000/1000**                                                                      |
+| 84  | 2    | 1000  | 999: line 667 byte 124 `ef`->`ff` (`10 ef d2`): short low pulse on IO4 (late side) |
+| 80  | 3    | 10000 | fails at line 226 byte 180 `00`->`08` (`f7 00 76`): ground bounce on IO3           |
+
+Seed 2 at `y80` was clean, where it failed 1-2 lines per 1000 with the Ft
+board (and 64-byte lines), so the window got a little wider. But it is at
+most a few steps wide: ground bounce needs a later sample, the short IO4
+pulse an earlier one, and seed 3 still finds a ground-bounce line at `y80`.
+80 MHz is not clean for any data with this wiring (but see the next
+section).
+
+The seed 3 line 226 failure is the same byte that failed at 75 MHz `y72`:
+`f7` -> `00`/`02` (all lines but IO3, or all but IO3 and IO1, fall at
+once) makes the low IO3 read 1. That pattern sets the early edge of the
+window at both rates.
+
+#### 80 and 90 MHz with an extra GND wire twisted with IO3 (2026-12-06)
+
+One more GND wire, from a free GND pin on the Br to a GND pin on the
+Nucleo's Morpho header, twisted with the IO3 wire (an older GND wire nearby
+also partly twisted around it). Same settings (`q1 k1 e1 --length 196
+--random`):
+
+| CLK    | `y` | seed | lines | result                                                  |
+| ------ | --- | ---- | ----- | ------------------------------------------------------- |
+| 80 MHz | 80  | 3    | 1      | line 226 (the ground-bounce line) OK                   |
+| 80 MHz | 80  | 3    | 10000 | **10000/10000**                                         |
+| 80 MHz | 80  | 2    | 10000 | **10000/10000**                                         |
+| 80 MHz | 48, 56, 64, 72, 88 | 2 | 1000 each | 1000/1000 each                       |
+| 80 MHz | 96  | 2    | 1000  | 999: line 667 byte 124 `ef`->`ff`, IO4 short pulse (late side) |
+| 90 MHz | 40  | 2    | 1000  | 997: bytes 121 `f3`->`73`, 39 `fe`->`7e` (IO7), 37 `60`->`61` (IO0): odd bytes, early side |
+| 90 MHz | 48  | 2    | 1000  | 998: the same two IO7 lines                             |
+| 90 MHz | 56, 64 | 2 | 1000  | 1000/1000 each                                          |
+| 90 MHz | 72  | 2    | 1000  | 997: bytes 164 `f9`->`fb` (IO1), 72 `df`->`ff` (IO5), 124 `ef`->`ff` (IO4): even bytes, late side |
+| 90 MHz | 60  | 3    | 2391 (stopped) | 2 failures: line 988 byte 40 `20`->`a0`, line 1035 byte 151 `ff`->`7f`, both IO7 |
+| 90 MHz | 64  | 3    | 10000 | **10000/10000**                                         |
+| 90 MHz | 64  | 2    | 10000 | **10000/10000** (180 MB/s)                              |
+
+The extra ground did more than fix IO3: at 80 MHz the window went from a
+few steps (or none) to at least `y48..y92`, and the late edge moved too
+(`y84` failed on the IO4 pulse before, `y88` passes now). More ground
+return between the boards lowers the ground bounce for all lines. At
+90 MHz the window is about `y52..y68` in 1000-line runs, but over 10000
+lines `y60` still fails about 1 in 1000 on IO7, so the long-run window is
+only a few steps around `y64`. IO7 is now the slowest line on the early
+side; the IO4/IO5 short pulses still set the late side.
+
+#### Choosing `y` for a CLK rate (DQS, `k1`)
+
+DQS comes edge-aligned with the data, so the delay block has to move it a
+quarter period, minus a fixed skew. The best `y` found with random data
+fits a straight line in the period `T = 1000 / f` (ns):
+
+    y ≈ 10.5 * T - 54  =  10500 / f(MHz) - 54
+
+| CLK     | best `y` measured | formula |
+| ------- | ----------------- | ------- |
+| 70 MHz  | ~96               | 96      |
+| 75 MHz  | 88                | 86      |
+| 80 MHz  | ~72 (~70 with the extra GND) | 77 |
+| 90 MHz  | 64 (also with the extra GND) | 63 |
+| 100 MHz | 52                | 51      |
+| 110 MHz | 40                | 41      |
+
+Within about 5 steps, the resolution of the sweeps (steps of 8). The slope
+means one delay block step is about 1 / (4 * 10.5) ns = 24 ps; the offset is
+about 1.3 ns of fixed skew between DQS and the data on this wiring. The
+formula gives the centre of the window, not that there is a clean one (none
+at 100 MHz and up so far). With the extra GND wire the 80 MHz window
+widened mostly to the early side, so its centre moved about 7 steps below
+the formula; use it as the start of a sweep, not as the answer. The delay block is uncalibrated, so the step
+depends on temperature, supply and the chip. Below about 60 MHz it gives
+more than the maximum (`y128`), but there the window is wide (10 MHz works
+with `y64`). The ramp-data settings at 100-110 MHz (`y60`, `y52`) are higher:
+they are the centres of the ramp-data windows.
+
+### Recommended settings per CLK rate
+
+| CLK     | MB/s | settings (`l8 q1`, `w196`) | likely window | data | setup | basis |
+| ------- | ---- | -------------------------- | ------------- | ---- | ----- | ----- |
+| 10 MHz  | 20   | `q0 y0`, or `q1 k1 y64`    | not critical (`q1` needs `y` > 0) | ramp | A | 20-100 lines |
+| 50 MHz  | 100  | `q0 k1 y64`                | `y32..y128`   | ramp | A | 50 lines each |
+| 70 MHz  | 140  | `k1 y96`                   | `y88..y104`   | random | A | 10000 |
+| 75 MHz  | 150  | `k1 y88`                   | `y76..y100`   | random | B | 2 x 10000 |
+| 80 MHz  | 160  | `k1 y80` (centre ~`y72`)   | `y48..y92` (early edge below `y48`) | random | C | `y80` 2 x 10000; `y48..y88` 1000 each |
+| 90 MHz  | 180  | **`k1 y64`**               | ~`y62..y68` (`y60` ~1e-3 on IO7, `y72` 3/1000 on IO1/4/5) | random | C | 2 x 10000 |
+| 100 MHz | 200  | `k1 y62`                   | `y48..y76`    | ramp only; random best 185/200 | A | 1000 |
+| 110 MHz | 220  | `k1 y52`                   | `y48..y56`    | ramp only; random best 178/200 | A | 2 x 10000 |
+| 120 MHz | -    | fails (WRITE and READ)     | -             | - | A | - |
+
+Setup: **A** = unused Ft board stacked between the Au and the Br, original
+GND wires; **B** = Br directly on the Au; **C** = B plus one extra GND wire,
+twisted with IO3 (the current setup). Random data runs use `e1`, so writes
+are checked with random data too; lines are 196 bytes from 75 MHz on.
+
+- The windows at 70 and 75 MHz were measured before the extra GND wire; they
+  are probably wider now.
+- 100 and 110 MHz were not tried with random data after the GND change.
+  Given what it did at 80-90 MHz, that is worth a sweep (start at `y48..y56`).
+- 90 MHz has little margin (a few `y` steps over long runs); 80 MHz has
+  40+ steps. For something that has to keep working over temperature, use
+  80 MHz.
+
 ## What this means in practice
 
 Findings from one board at one temperature, on jumper wires, with an FPGA
 as the OSPI device (results under "Bring-up" above). In short: octal DTR works, but with any
-data only up to about 70 MHz with DQS (140 MB/s) on this wiring. 100-110 MHz
-passes long runs with friendly data and fails with random data.
+data up to about 90 MHz with DQS (180 MB/s) on this wiring, after adding one
+GND wire twisted with IO3 (75 MHz without it). 100-110 MHz passes long runs
+with friendly data and failed with random data (not retried since the GND
+change).
 
 **1. Use DQS for reads.** Without DQS the H7 samples on its own clock, after
 the round trip CLK out -> device clock-to-out (3-8 ns on the Au) -> wires
@@ -439,6 +578,7 @@ never sends the worst patterns measures the best case.
 
 **3. Signal integrity sets the limit, not the logic.** Three effects, all
 from 10 cm jumper wires with a few GND wires:
+
 - ground bounce: when 6-7 outputs fall together, a line that stays low
   reads 1 (rising together: a line that stays high reads 0). Sampling later
   avoids it, until the next effect starts.
@@ -448,7 +588,10 @@ from 10 cm jumper wires with a few GND wires:
 - skew between lines: IO3 settles last, IO4/IO5 change first, and DQS
   samples all lines at one moment.
 
-At 80 MHz and up these windows don't overlap. On a real board: solid
+With the original GND wires these windows didn't overlap at 80 MHz and up.
+One extra GND wire, twisted with IO3, changed that: 80 MHz got a window of
+40+ `y` steps and 90 MHz a narrow one. Ground is the weak point of a jumper
+wire setup. On a real board: solid
 ground plane, short equal-length traces, ground between the signals, series
 termination; then the 100+ MHz the H7 is rated for becomes realistic.
 
@@ -462,7 +605,7 @@ setting the delay block by hand, without its calibration.
 **5. Writes are the easy direction.** With DHQC the H7 shifts its outputs by
 a quarter cycle, so the data arrives centred on the clock edges. With
 random data (Nucleo `e1`: write back what was read) writes were clean at
-70 MHz (1000 lines) and 100 MHz (438 lines, while reads failed 1 line in
+70 MHz (1000 lines), 75, 80 and 90 MHz (2 x 10000 lines each) and 100 MHz (438 lines, while reads failed 1 line in
 15), and failed 3 lines in 1000 at 110 MHz: a 0 read as 1 on IO4/IO5. With
 the fox text they had passed up to 110 MHz; at 120 MHz the FPGA's input
 timing was the limit, not the H7.
@@ -477,6 +620,10 @@ and CLK: here a data line glitched NCS through its pair partner (fixed with
 a chip-select glitch filter). An FPGA's clock-to-out (3-8 ns) is much worse
 than a memory chip's, so an FPGA peripheral needs DQS even more.
 
-Bottom line: on jumper wires, octal DTR with DQS is reliable for any data
-at 70 MHz (`k1 y96`, window `y88..y104`: 10000 random lines clean). The
-higher rates need a proper board, not other settings.
+Bottom line: on jumper wires with an extra GND wire twisted with IO3, octal
+DTR with DQS is reliable for any data at 80 MHz (`k1 y80`, window
+`y48..y92`) and works at 90 MHz (`k1 y64`, a window of a few steps), both
+2 x 10000 random lines clean, reads and writes. Settings for every rate
+tried: "Recommended settings per CLK rate" above. For another rate, start at
+`y = 10500 / f(MHz) - 54` and sweep. The higher rates need a proper board,
+not other settings.
