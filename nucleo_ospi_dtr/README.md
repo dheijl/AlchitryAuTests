@@ -254,7 +254,13 @@ from the PC through the Au's serial port.
 - `--wcalibrate [N]` does the same for writes (`cw<n>` in the Nucleo): for
   each skew s = data tap - CLK tap from -31 to 31 (s >= 0: data tap s, CLK
   tap 0; s < 0: data tap 0, CLK tap -s; larger s = earlier sample) N PRBS
-  writes (default 1000), then the middle of the longest clean run of s. The Nucleo reads the Au's
+  writes (default 1000), each followed by a status read whose bad bits
+  give the IO lines that failed. Each line gets its own clean run of s and
+  its middle; CLK gets minus the earliest middle and each line's data tap
+  its middle plus that (per-line deskew, as `i0,j17,i2:fe,i4:30` was found
+  by hand). The script prints a map for all lines and one per line, and
+  the result as `-i` settings. Use 10,000 or more per s: with 1000, errors
+  at 1e-4 and below don't show and the edges look too wide. The Nucleo reads the Au's
   write counters (status bytes 12..19) after every 100 writes, so the
   writes go back to back; writes the Au didn't count (opcode or seed lost)
   are bad too. The status reads need working reads, so with both options
@@ -869,8 +875,9 @@ the common one, so it needs its own, later sample point. `j` moves all
 lines later, `i<n>:fe` gives IO1..IO7 the same taps back, so only IO0
 moves. With IO0 6 steps later, **80 MHz writes with a continuously running
 CLK are clean** (< 3e-6 per transfer, 95%), where without the CLK IDELAY
-about 1 in 4 failed. `cw<n>` sweeps all lines together; a per-line sweep
-would find this automatically.
+about 1 in 4 failed. `cw<n>` swept all lines together then; it now
+counts errors per line and sets the per-line taps itself (see
+`--wcalibrate` under "Scripts").
 
 Reads with these taps (`--calibrate 10000`): clean `y65..y86`, set `y75`
 (the same window as before the CLK IDELAY: DQS moves with the data), then
@@ -903,6 +910,124 @@ IO0's window at 80 MHz (`--mode write`, IO1..IO7 at s-9, IO0 moved with
   the Au (or asymmetric CLK edges) would do. The IDDR samples both edges
   of the same clock, so no delay can correct that; a scope on CLK at the
   Au pin (high vs low time at 80 MHz) would show it.
+
+#### CLK twisted with a GND wire (2026-12-07)
+
+CLK got its own GND wire, twisted with it (the last free GND pin on the
+Br). 80 MHz, `l8 q1 k1 u1`, now 10,000 per step:
+
+```
+  y  33.. 64  ##################788662511.2..2
+  y  65.. 96  ..........................11244#
+  s -31..  0  #############......2116598######
+  s   1.. 31  ###############################
+```
+
+- Reads: clean `y65..y90` (was `y65..y86`), set `y77`: the late edge
+  moved out by 4 steps.
+- Writes: clean `s-18..s-13`, set `s-15`, all lines (`i0,j15`).
+  **1,000,000 PRBS writes clean without a separate IO0 tap**, where before
+  the twist all lines together failed (1.5e-4 at s-9, all IO0) and only
+  IO0 6 steps later than the others was clean. The window moved about 2
+  steps later and one CLK tap now fits all 8 lines.
+- Both directions (loop mode), **`-i f80,l8,q1,k1,y77,u1,i0,j15`:
+  1,000,000 x 256 bytes each way, 0 bad**. This is the 80 MHz setting
+  now: no per-line taps.
+- Margin (`--mode write`, all lines moved with `j`): `j12` (s-12) 47 bad
+  in 1,000,000, all IO0, even bytes, 0 read as 1 (too early); `j18`
+  (s-18) 30 bad, IO5 (28) and IO4 (2), odd bytes, 0 read as 1 (too late).
+  So s-15 has about 2 steps (~0.15..0.2 ns) each side, about what IO0
+  alone had before the twist: the twist moved the window, it didn't widen
+  it much. IO0 is still the latest line, IO4/IO5 now the earliest.
+- Per-line deskew for margin: IO0 2 steps later, IO4/IO5 2 steps earlier
+  than the rest: **`i0,j17,i2:fe,i4:30`** (IO0 at s-17, IO1..IO3, IO6,
+  IO7 at s-15, IO4/IO5 at s-13). 1,000,000 PRBS writes clean, and also
+  with all lines moved 3 steps either way (`j14`, `j20`, same `i` taps),
+  where without the deskew 3 steps failed on both sides (4.7e-5 / 3e-5).
+  So the deskew gives at least 3 steps (~0.23 ns) each side. This is the
+  recommended 80 MHz write setting. Both directions (loop mode) with it,
+  **`-i f80,l8,q1,k1,y77,u1,i0,j17,i2:fe,i4:30`: 1,000,000 x 256 bytes
+  each way, 0 bad**.
+
+#### Automatic per-line calibration (2026-12-07)
+
+`cw` now counts bad writes per IO line. 80 MHz, `l8 q1 k1 u1`, 10,000
+writes per s (reads: clean `y65..y88`, set `y76`):
+
+```
+  s      -31                            0                             31
+  any    #############......21.55877####################################
+  IO0    #########3.........21.55777####################################
+  IO1    ##########..............1218###################################
+  IO2    ####........................................................2##
+  IO3    ########51......................257#########################9##
+  IO4    ############4...................1159###########################
+  IO5    #############.....................244##########################
+  IO6    #######6.......................................................
+  IO7    #########..........................37##################9#######
+```
+
+| line | clean s      | values | middle |
+| ---- | ------------ | ------ | ------ |
+| IO0  | s-21..s-13   | 9      | s-17   |
+| IO1  | s-21..s-8    | 14     | s-15   |
+| IO2  | s-27..s28    | 56     | s0     |
+| IO3  | s-21..s0     | 22     | s-11   |
+| IO4  | s-18..s0     | 19     | s-9    |
+| IO5  | s-18..s2     | 21     | s-8    |
+| IO6  | s-23..s31    | 55+    | s4+    |
+| IO7  | s-22..s3     | 26     | s-10   |
+
+Set: CLK tap 17, data taps 0 2 17 6 8 9 21 7
+(`-i j17,i0:1,i2:2,i17:4,i6:8,i8:10,i9:20,i21:40,i7:80`).
+
+- The lines differ far more than the hand deskew assumed: IO0's window is
+  9 steps (~0.7 ns), IO1's 14, IO2's and IO6's over 55 (4.3 ns of the
+  6.25 ns transfer). So the wiring, not the Au or the Nucleo, sets the
+  limit, and IO0/IO1 are the lines to rewire first.
+- It agrees with the hand results: IO0 s-17 (by hand s-17), IO1 s-15, and
+  IO5's late edge at s-18 (30 errors in 1,000,000 at s-18 by hand). IO4
+  and IO5 have more room on the early side than assumed: middles s-9/s-8,
+  not s-13.
+- The margin is now set by IO0 alone: about 4 steps (~0.3 ns) each side.
+- Checked with 1,000,000 PRBS writes each: the calibrated taps (`j17`)
+  clean; all lines 4 steps earlier (`j13`) 3 bad, 4 steps later (`j21`)
+  3 bad, all IO0 (even bytes too early, odd bytes too late). So IO0 sits
+  in the middle of its window, with errors starting at the 3e-6 level 4
+  steps either side, and no other line fails there.
+- Both directions (loop mode) with the calibrated taps and `y76`:
+  **1,000,000 x 256 bytes each way, 0 bad**. So the full calibration
+  (`--calibrate 10000 --wcalibrate 10000`) finds a working 80 MHz setup
+  on its own, with more margin than the hand-tuned one.
+
+#### Would a proper board need the per-line taps?
+
+Probably not; one calibrated CLK tap for all lines should do.
+
+- The skew corrected here, IO0 about 4 taps (~0.3 ns) later than IO4/IO5,
+  is about 6 cm of wire at ~5 ns/m: easily the jumper wires (different
+  lengths and routes), the stacked headers and the Nucleo's own traces to
+  its Zio/Morpho connectors, which ST didn't length-match for OCTOSPI.
+  Wires also give each line a different ground return and crosstalk, so
+  its edge timing depends on the data (IO3's ground bounce, and twisting
+  CLK with GND moving the window, both showed that).
+- On a board with traces matched to a few mm (20..30 ps, well under a
+  78 ps tap) over a ground plane, every line has a short, equal return
+  path: far less ringing, ground bounce and crosstalk. The parts add
+  little: the Au's outputs differ by 0.03 ns (timing report), its inputs
+  are in one bank with identical paths, and the H723's pin-to-pin skew is
+  typically on the order of 100 ps (not specified separately). What's
+  left is maybe 1..2 taps, in a window much wider than on wires.
+- Still needed: one write calibration (`cw`, all lines together) and the
+  read calibration (`y`). The timing model put the write window in the
+  wrong place (the Au sampled too early), and a board shifts the absolute
+  timing again; calibrating at startup is cheap and covers board,
+  temperature and part variation.
+- Per-bit deskew is standard at much higher rates (e.g. FPGA DDR memory
+  interfaces), where a tap is a large part of the bit time. At 160 Mb/s
+  per line with a matched layout it normally isn't needed. Keeping
+  `i<n>:<mask>` costs nothing, and it makes a quick board check: a wide
+  `cw` window with all lines together means the layout is fine.
 
 ### Recommended settings per CLK rate
 

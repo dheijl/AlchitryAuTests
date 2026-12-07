@@ -37,7 +37,11 @@ and sets y to the middle of the longest clean run. Only reads depend on y.
 --wcalibrate does the same for writes: it sweeps where the Au samples,
 s = data tap - CLK tap from -31 to 31 (IDELAYs on the Au's IO inputs and
 on its CLK input, 78 ps per tap, opcode 0xD0; larger s = earlier sample),
-with PRBS writes and sets the middle of the longest clean run. The results come back
+with PRBS writes, counting bad writes per IO line (a status read after
+each write), and gives each line its own data tap and CLK the tap that put
+every line in the middle of its own clean run (per-line deskew). It prints
+a map for all lines and one per line, and the result as -i settings
+(j<clk>,i<tap>:<mask>,...). The results come back
 in status reads, so the reads must work: with both, --calibrate runs first.
 
 Usage:
@@ -112,14 +116,22 @@ CAL_KINDS = {
 }
 
 
+def map_char(b):
+    """. = clean, 1-9 = bad transfers, # = 10 or more, blank = not measured"""
+    return " " if b is None else "." if b == 0 else str(b) if b < 10 else "#"
+
+
 def calibrate(mcu, per_y, kind="read"):
     """Run c<per_y> (or cw<per_y>) on the Nucleo, print the map and its
-    verdict. Returns the y (tap) it set, or None (no clean run, or stopped)."""
+    verdict. Returns the y (CLK tap for writes) it set, or None (no clean
+    run, or stopped). The write calibration also prints a map per IO line."""
     ck = CAL_KINDS[kind]
     tag, name = ck["tag"], ck["name"]
     mcu.reset_input_buffer()
     mcu.write(f"{ck['cmd']}{per_y}\n".encode())
     bad = {}
+    per_line = {}                       # write: s -> bad writes per IO line
+    info = []                           # write: per-line windows etc.
     result = None
     new_y = None
     interrupted = False
@@ -141,13 +153,22 @@ def calibrate(mcu, per_y, kind="read"):
                 sys.exit("\nno answer from the Nucleo during calibration")
             continue
         last_rx = time.monotonic()
-        if line.startswith(("CALY ", "CALW ")) and line.split()[1].lstrip("-").isdigit():
-            y, b, _ = (int(x) for x in line.split()[1:4])
+        f = line.split()
+        if line.startswith(("CALY ", "CALW ")) and f[1].lstrip("-").isdigit():
+            y, b = int(f[1]), int(f[2])
             bad[y] = b
+            if len(f) >= 12:
+                per_line[y] = [int(x) for x in f[4:12]]
             print(f"\rcalibrating: {name}{y}  ", end="", flush=True)
         elif line == f"{tag} END":
             break
-        elif line.startswith(f"{tag}: clean"):
+        elif kind == "write" and line.startswith("CALW: set"):
+            result = line
+            m = re.search(r"set CLK tap (\d+)", line)
+            new_y = int(m.group(1)) if m else None
+        elif kind == "write" and line.startswith(("CALW: all lines", "CALW: no common", "CALW: IO")):
+            info.append(line)
+        elif kind == "read" and line.startswith(f"{tag}: clean"):
             result = line
             m = re.search(rf"set {name}(-?\d+)", line)
             new_y = int(m.group(1)) if m else None
@@ -159,13 +180,27 @@ def calibrate(mcu, per_y, kind="read"):
         else:
             print("\rNucleo: " + line + " " * 10)
     print("\r" + " " * 30 + "\r", end="")
-    # the map, 32 values per row
-    for start in range(ck["lo"], ck["hi"] + 1, 32):
-        row = ""
-        for y in range(start, start + 32):
-            b = bad.get(y)
-            row += " " if b is None else "." if b == 0 else str(b) if b < 10 else "#"
-        print(f"  {name}{start:4d}..{min(start + 31, ck['hi']):3d}  {row}")
+    if kind == "write":
+        # one row of 63 s values for all lines, then one per IO line in use
+        lo, hi = ck["lo"], ck["hi"]
+        scale = [" "] * (hi - lo + 1)      # s = -31, 0, 31 over their columns
+        for v in (lo, 0, hi):
+            t = str(v)
+            at = min(max(v - lo - (len(t) - 1) // 2, 0), hi - lo + 1 - len(t))
+            scale[at:at + len(t)] = t
+        print(f"  {'s':5s}  " + "".join(scale))
+        print(f"  {'any':5s}  " + "".join(map_char(bad.get(x)) for x in range(lo, hi + 1)))
+        if per_line:
+            for k in range(8):
+                row = [per_line[x][k] if x in per_line else None for x in range(lo, hi + 1)]
+                print(f"  {'IO' + str(k):5s}  " + "".join(map_char(r) for r in row))
+        for l in info:
+            print("Nucleo " + l)
+    else:
+        # the map, 32 values per row
+        for start in range(ck["lo"], ck["hi"] + 1, 32):
+            row = "".join(map_char(bad.get(y)) for y in range(start, start + 32))
+            print(f"  {name}{start:4d}..{min(start + 31, ck['hi']):3d}  {row}")
     print("Nucleo " + (result or f"{tag}: no result"))
     # the settings lines that follow CAL END
     end = time.monotonic() + 0.5
