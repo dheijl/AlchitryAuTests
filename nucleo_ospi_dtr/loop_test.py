@@ -108,10 +108,12 @@ def send(mcu, cmd, wait=0.3):
     return replies
 
 
-# c<n>: delay block y1..y128; cw<n>: the Au's write sampling, skew
+# c<n>: delay block y1..y128 (PRBS reads); cp<n>: the same with crafted
+# patterns (also per IO line); cw<n>: the Au's write sampling, skew
 # s = data tap - CLK tap, -31..31
 CAL_KINDS = {
-    "read":  {"cmd": "c",  "tag": "CAL",  "name": "y",   "lo": 1, "hi": 128},
+    "read":    {"cmd": "c",  "tag": "CAL",  "name": "y",   "lo": 1, "hi": 128},
+    "pattern": {"cmd": "cp", "tag": "CAL",  "name": "y",   "lo": 1, "hi": 128},
     "write": {"cmd": "cw", "tag": "CALW", "name": "s",   "lo": -31, "hi": 31},
 }
 
@@ -168,12 +170,13 @@ def calibrate(mcu, per_y, kind="read"):
             new_y = int(m.group(1)) if m else None
         elif kind == "write" and line.startswith(("CALW: all lines", "CALW: no common", "CALW: IO")):
             info.append(line)
-        elif kind == "read" and line.startswith(f"{tag}: clean"):
+        elif kind != "write" and line.startswith(f"{tag}: clean"):
             result = line
             m = re.search(rf"set {name}(-?\d+)", line)
             new_y = int(m.group(1)) if m else None
         elif line.startswith(f"{tag}:"):
-            if result is None and not line.startswith((f"{tag}: k", f"{tag}: s-31")):
+            if result is None and not line.startswith((f"{tag}: k", f"{tag}: s-31",
+                                                       f"{tag}: patterns", f"{tag}: note")):
                 result = line
             else:
                 print("\rNucleo " + line + " " * 10)
@@ -201,6 +204,17 @@ def calibrate(mcu, per_y, kind="read"):
         for start in range(ck["lo"], ck["hi"] + 1, 32):
             row = "".join(map_char(bad.get(y)) for y in range(start, start + 32))
             print(f"  {name}{start:4d}..{min(start + 31, ck['hi']):3d}  {row}")
+        if per_line:
+            # bad reads per IO line (pattern calibration), one row of
+            # y1..y128 each, with a tick every 8 y
+            lo, hi = ck["lo"], ck["hi"]
+            scale = "".join("|" if y % 8 == 0 else " " for y in range(lo, hi + 1))
+            print(f"  {'per line':8s} {name}{lo}..{hi}, | every 8")
+            print(f"  {'':5s}  {scale}")
+            for k in range(8):
+                row = "".join(map_char(per_line[y][k] if y in per_line else None)
+                              for y in range(lo, hi + 1))
+                print(f"  {'IO' + str(k):5s}  {row}")
     print("Nucleo " + (result or f"{tag}: no result"))
     # the settings lines that follow CAL END
     end = time.monotonic() + 0.5
@@ -222,6 +236,8 @@ def main():
                     help="bytes per transfer, even, 2..256 (default 256)")
     ap.add_argument("--seed", type=int, default=1,
                     help="seed for the data (default 1)")
+    ap.add_argument("--only", metavar="T", type=int, default=0,
+                    help="repeat transfer T (its data for this seed) on every iteration, to test one failing pattern (default 0 = off)")
     ap.add_argument("--dump", action="store_true",
                     help="print the bytes read, written and read again (hex) for each error")
     ap.add_argument("--max-errors", type=int, default=100,
@@ -236,6 +252,10 @@ def main():
                     help="first calibrate y with N PRBS reads per y (default 1000)")
     ap.add_argument("--wcalibrate", metavar="N", type=int, nargs="?", const=1000,
                     help="first calibrate the Au's write sampling with N PRBS writes per skew value (default 1000)")
+    ap.add_argument("--pcalibrate", metavar="N", type=int, nargs="?", const=1000,
+                    help="calibrate y with N reads per y of 12 crafted buffers (crosstalk, isolated pulses, PRBS7 per line, switching, long runs), stored with loop writes; runs after --calibrate / --wcalibrate (default 1000)")
+    ap.add_argument("--pcontext", metavar="CTX", default="0",
+                    help="with --pcalibrate: read the real bytes around the IO1 crosstalk failure (seed 1 transfer 4366010 byte 171) in random surroundings instead of the 12 buffers. L = +-L bytes (171+ = the whole transfer), B:A = B before and A after, B:A:K = and byte 171+K inverted (K signed), B:A:K:M = only the lines in hex mask M flipped. Default 0 = off")
     ap.add_argument("--cal-only", action="store_true",
                     help="with --calibrate / --wcalibrate: stop after the calibration")
     args = ap.parse_args()
@@ -246,12 +266,20 @@ def main():
         sys.exit("--length must be " + ("even, 2..256" if LEN_EVEN else "1..256"))
     if not 0 <= args.seed <= 0xFFFFFFFF:
         sys.exit("--seed must be 0..4294967295")
+    if not 0 <= args.only <= 0xFFFFFFFF:
+        sys.exit("--only must be 0..4294967295")
     if args.calibrate is not None and args.calibrate < 1:
         sys.exit("--calibrate must be 1 or more")
     if args.wcalibrate is not None and args.wcalibrate < 1:
         sys.exit("--wcalibrate must be 1 or more")
-    if args.cal_only and args.calibrate is None and args.wcalibrate is None:
-        sys.exit("--cal-only needs --calibrate or --wcalibrate")
+    if not re.fullmatch(r"\d+(:\d+(:[+-]?\d+(:[0-9A-Fa-f]{1,2})?)?)?", args.pcontext):
+        sys.exit("--pcontext must be L, B:A, B:A:K or B:A:K:M (e.g. 4, 4:0, 4:4:-3, 3:0:-3:04)")
+    if args.pcontext != "0" and args.pcalibrate is None:
+        sys.exit("--pcontext needs --pcalibrate")
+    if args.pcalibrate is not None and args.pcalibrate < 1:
+        sys.exit("--pcalibrate must be 1 or more")
+    if args.cal_only and args.calibrate is None and args.wcalibrate is None and args.pcalibrate is None:
+        sys.exit("--cal-only needs --calibrate, --wcalibrate or --pcalibrate")
     init_cmds = []
     if args.init:
         try:
@@ -270,7 +298,7 @@ def main():
         nucleo_init(mcu, init_cmds, args.settle)
 
     replies = []
-    for cmd in (f"n{args.length}", f"z{args.seed}", f"v{int(args.dump)}",
+    for cmd in (f"n{args.length}", f"z{args.seed}", f"o{args.only}", f"v{int(args.dump)}",
                 f"m{MODES[args.mode]}", "?"):
         replies += send(mcu, cmd)
     bad = [l for l in replies if "must be" in l]
@@ -282,6 +310,8 @@ def main():
         sys.exit(f"no 'Bus:'/'Loop:' reply from the Nucleo (is it running {FIRMWARE} with r<n>?)")
     if args.mode != "loop" and "mode" not in loop[-1]:
         sys.exit(f"the Nucleo doesn't know m<n> (needs {FIRMWARE} with the PRBS tests)")
+    if args.only and "only" not in loop[-1]:
+        sys.exit(f"the Nucleo doesn't know o<n> (needs {FIRMWARE} with --only support)")
     m = re.match(r"Bus: (\d+) line", bus[-1])
     width = int(m.group(1)) if m else 0
     if not init_cmds:
@@ -301,6 +331,17 @@ def main():
             cal_ok = False
             if not args.cal_only:
                 sys.exit("write calibration found no clean skew; not testing")
+    # last: the patterns are stored with loop writes, so writes must work
+    if args.pcalibrate is not None and cal_ok:
+        r = send(mcu, f"g{args.pcontext}")
+        if not any(l.startswith("cp context") for l in r):
+            sys.exit(f"the Nucleo doesn't know g<n> (needs {FIRMWARE} with --pcontext support)")
+        if args.pcontext != "0":
+            print("Nucleo " + [l for l in r if l.startswith("cp context")][0])
+        if calibrate(mcu, args.pcalibrate, "pattern") is None:
+            cal_ok = False
+            if not args.cal_only:
+                sys.exit("pattern calibration found no clean y; not testing")
     if args.cal_only:
         return 0 if cal_ok else 1
 

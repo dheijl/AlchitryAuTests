@@ -744,6 +744,15 @@ module ospi_peripheral #(
                 oe_d     = 8'h02;
             end
         endcase
+        // The preamble cycle sends all ones: rd_b0/rd_b1 are only loaded at
+        // this edge and still hold the last bytes of the previous read. With
+        // those stale bytes the start of the read depended on the previous
+        // transfer (80 MHz y83: byte 0 FD read as FF when the previous read
+        // ended with IO1 = 1, 0; seed 1 transfer 85939).
+        if (dummy_last) begin
+            out_a = 8'hff;
+            out_b = 8'hff;
+        end
         if (!drive)
             oe_d = 8'h00;
     end

@@ -112,6 +112,7 @@ the SDR firmware gets no answer from this design instead of garbage:
   write is compared byte by byte in the Au, so only writes can go wrong; the
   result is in the status bytes (no echo, no DRQ; the data is also stored,
   so a loop read shows what arrived).
+
 - **Set input delay** (`0xD0`, for calibrating writes): sets an IDELAY
   tap (0..31, 78 ps each) on the Au's IO inputs or on its CLK input, i.e.
   where it samples instructions and write data. A data tap makes it sample
@@ -124,18 +125,18 @@ the SDR firmware gets no answer from this design instead of garbage:
   the lines get `IN_DELAY` (12) and CLK gets `CLK_DELAY` (0).
 - **Status read** (no address phase), 29 bytes, big-endian:
 
-  | Bytes  | Meaning                                                   |
-  | ------ | --------------------------------------------------------- |
+  | Bytes  | Meaning                                                    |
+  | ------ | ---------------------------------------------------------- |
   | 0..3   | seed of the last PRBS read or write, as the Au received it |
-  | 4..5   | bytes checked by the last PRBS write                      |
-  | 6..7   | bad bytes in it                                           |
-  | 8..9   | index of the first bad byte (`0xFFFF`: none)              |
-  | 10     | OR of (received XOR expected): the bad bits               |
-  | 11     | `0x5A` (marks a status read)                              |
-  | 12..15 | PRBS writes since power-up (wraps)                        |
-  | 16..19 | of these, writes with a bad byte (wraps)                  |
-  | 20..27 | input delay tap of IO0..IO7, as the IDELAYs report it     |
-  | 28     | CLK input delay tap                                       |
+  | 4..5   | bytes checked by the last PRBS write                       |
+  | 6..7   | bad bytes in it                                            |
+  | 8..9   | index of the first bad byte (`0xFFFF`: none)               |
+  | 10     | OR of (received XOR expected): the bad bits                |
+  | 11     | `0x5A` (marks a status read)                               |
+  | 12..15 | PRBS writes since power-up (wraps)                         |
+  | 16..19 | of these, writes with a bad byte (wraps)                   |
+  | 20..27 | input delay tap of IO0..IO7, as the IDELAYs report it      |
+  | 28     | CLK input delay tap                                        |
 
   A wrong seed (bytes 0..3) makes nearly every byte bad, which tells a
   corrupted address phase from data errors. The counters are never
@@ -158,7 +159,10 @@ Only `src/ospi_peripheral.sv` differs from `../nucleo_ospi` in substance;
   - the tristate registers stay SDR (one cycle early on, off with NCS).
   - DQS: one more ODDR + tristate register, so it has the same path as the
     data: low in the cycle before the data (preamble), then high with the
-    first transfer of each cycle and low with the second.
+    first transfer of each cycle and low with the second. The data lines
+    send `FF` in the preamble cycle (until 2026-12-07 they sent the
+    previous read's last two bytes, which made byte 0 depend on the
+    previous transfer).
 - **Buffers.** Two 128 x 8 distributed RAMs per direction (even and odd
   bytes), so an 8-line cycle reads or writes two bytes at once.
 - **IDELAY.** CLK reaches the IDDRs through BUFIO about 2.3 ns later than the
@@ -184,16 +188,18 @@ Only `src/ospi_peripheral.sv` differs from `../nucleo_ospi` in substance;
 
 ## Scripts
 
-| Script                                     | What it does                                                                                |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------- |
-| `./build.sh [-t] [-f]`                     | Vivado batch build to `vivado/`; `-t` timing, `-f` flash                                    |
-| `./timing.sh`                              | slack table for CLK = 50..140 MHz, read clock-to-out, delay window, DQS skew (`timing.tcl`) |
-| `./flash.sh [-r]`                          | load the .bin with the Alchitry loader (`-r`: RAM only)                                     |
-| `./sim.sh`                                 | xsim testbench `sim/tb_top.sv`                                                              |
-| `./serial_test.py -n 100 -i f50,l8,q0,y40` | round trip with READ and WRITE checks; `-i` sets up the Nucleo first                        |
-| `./loop_test.py -n 100000 -i f100,l8,q1,y64` | loopback test run by the Nucleo without the serial ports (at bus speed only with `u1`); only errors come back                       |
-| `./loop_test.py --mode write -i f60,l8,q1,k1,y79,u1` | PRBS test of one direction (`--mode read` / `write`); `--calibrate [N]` finds `y` first |
-| `./loop_test.py --calibrate --wcalibrate --cal-only -i f70,l8,q1,k1,u1` | calibrate reads (`y`), then writes (the Au's data/CLK input delays) |
+| Script                                                                  | What it does                                                                                                  |
+| ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `./build.sh [-t] [-f]`                                                  | Vivado batch build to `vivado/`; `-t` timing, `-f` flash                                                      |
+| `./timing.sh`                                                           | slack table for CLK = 50..140 MHz, read clock-to-out, delay window, DQS skew (`timing.tcl`)                   |
+| `./flash.sh [-r]`                                                       | load the .bin with the Alchitry loader (`-r`: RAM only)                                                       |
+| `./sim.sh`                                                              | xsim testbench `sim/tb_top.sv`                                                                                |
+| `./serial_test.py -n 100 -i f50,l8,q0,y40`                              | round trip with READ and WRITE checks; `-i` sets up the Nucleo first                                          |
+| `./loop_test.py -n 100000 -i f100,l8,q1,y64`                            | loopback test run by the Nucleo without the serial ports (at bus speed only with `u1`); only errors come back |
+| `./loop_test.py --mode write -i f60,l8,q1,k1,y79,u1`                    | PRBS test of one direction (`--mode read` / `write`); `--calibrate [N]` finds `y` first                       |
+| `./loop_test.py --calibrate --wcalibrate --cal-only -i f70,l8,q1,k1,u1` | calibrate reads (`y`), then writes (the Au's data/CLK input delays)                                           |
+| `./loop_test.py --only 4366010 -n 1000 -i ...`                          | replay one transfer on every iteration (firmware `o<n>`)                                                      |
+| `./loop_test.py --pcalibrate 10000 --cal-only -i ...`                   | read calibration with crafted buffers; `--pcontext` reads real context around a known failure                 |
 
 `serial_test.py -i` takes the Nucleo_OSPI_DTR settings: `f<MHz>`, `l<n>`,
 `q<n>` (DQS), `y<n>` and `k<n>` (delay block unit and tap), `d<n>`,
@@ -233,7 +239,13 @@ from the PC through the Au's serial port.
   sends the same bytes. On hardware the latter was common (SDR 100 MHz
   `y20`/`y40`: "WRITE" errors that a larger `y` removed), so treat the
   class as a hint. `READ2`: both reads wrong, differently. `XFER`:
-  the OCTOSPI transfer failed (HAL error).
+  the OCTOSPI transfer failed (HAL error), with the step that failed
+  (`command`, `write: FIFO wait`, `read: TC wait`, ...) and the
+  OCTOSPI's `SR` at that moment.
+- `--only T` repeats transfer T (its data for this seed) on every
+  iteration, to test one pattern that failed in a long run. A pattern
+  that fails rarely in random data usually fails on every replay, so a
+  `y` or tap change shows its effect within 1000 transfers.
 - Each error line has the number of wrong bytes, the first one, and the
   bits that were wrong (ORed over all bytes), which the script turns into
   IO lines for 4 and 8 lines. `--dump` adds the bytes read, written and
@@ -265,6 +277,23 @@ from the PC through the Au's serial port.
   writes go back to back; writes the Au didn't count (opcode or seed lost)
   are bad too. The status reads need working reads, so with both options
   `--calibrate` runs first.
+- `--pcalibrate [N]` sweeps `y` like `--calibrate`, but reads crafted
+  buffers instead of PRBS (`cp<n>` in the Nucleo). The Nucleo stores each
+  buffer with a loop write and reads it back N/12 times per `y`, so the
+  Au needs nothing new. There are 12 buffers: 8 of crosstalk and
+  isolated-pulse chunks (every line as victim, both levels, every other
+  line as the odd aggressor), and 4 generic ones (PRBS7 per line, the
+  same inverted, `00/FF` and `55/AA` toggling with walking 1s/0s, long
+  runs then one transition). The map gets one extra row per IO line (bad
+  reads per line). It runs after `--calibrate` / `--wcalibrate`, because
+  the buffers go in with writes. See "Pattern calibration" below for why
+  it didn't do better than PRBS.
+- `--pcontext CTX` (with `--pcalibrate`, firmware `g...`): read the real
+  bytes around the IO1 crosstalk failure (seed 1 transfer 4366010, byte
+  171) in 4 random surroundings instead. `L` = ±L bytes (171+ = the whole
+  transfer), `B:A` = B bytes before and A after, `B:A:K` = and byte 171+K
+  inverted, `B:A:K:M` = only the lines in hex mask M flipped. Used to find
+  out which part of the data the failure needs.
 - `--mode loopprbs`: the loopback test (loop write + loop read, no address
   phase) with the bytes the PRBS tests use for each transfer; tells a data
   pattern problem from one of the PRBS framing.
@@ -644,20 +673,20 @@ Nucleo's Morpho header, twisted with the IO3 wire (an older GND wire nearby
 also partly twisted around it). Same settings (`q1 k1 e1 --length 196
 --random`):
 
-| CLK    | `y` | seed | lines | result                                                  |
-| ------ | --- | ---- | ----- | ------------------------------------------------------- |
-| 80 MHz | 80  | 3    | 1      | line 226 (the ground-bounce line) OK                   |
-| 80 MHz | 80  | 3    | 10000 | **10000/10000**                                         |
-| 80 MHz | 80  | 2    | 10000 | **10000/10000**                                         |
-| 80 MHz | 48, 56, 64, 72, 88 | 2 | 1000 each | 1000/1000 each                       |
-| 80 MHz | 96  | 2    | 1000  | 999: line 667 byte 124 `ef`->`ff`, IO4 short pulse (late side) |
-| 90 MHz | 40  | 2    | 1000  | 997: bytes 121 `f3`->`73`, 39 `fe`->`7e` (IO7), 37 `60`->`61` (IO0): odd bytes, early side |
-| 90 MHz | 48  | 2    | 1000  | 998: the same two IO7 lines                             |
-| 90 MHz | 56, 64 | 2 | 1000  | 1000/1000 each                                          |
-| 90 MHz | 72  | 2    | 1000  | 997: bytes 164 `f9`->`fb` (IO1), 72 `df`->`ff` (IO5), 124 `ef`->`ff` (IO4): even bytes, late side |
-| 90 MHz | 60  | 3    | 2391 (stopped) | 2 failures: line 988 byte 40 `20`->`a0`, line 1035 byte 151 `ff`->`7f`, both IO7 |
-| 90 MHz | 64  | 3    | 10000 | **10000/10000**                                         |
-| 90 MHz | 64  | 2    | 10000 | **10000/10000** (180 MB/s)                              |
+| CLK    | `y`                | seed | lines          | result                                                                                            |
+| ------ | ------------------ | ---- | -------------- | ------------------------------------------------------------------------------------------------- |
+| 80 MHz | 80                 | 3    | 1              | line 226 (the ground-bounce line) OK                                                              |
+| 80 MHz | 80                 | 3    | 10000          | **10000/10000**                                                                                   |
+| 80 MHz | 80                 | 2    | 10000          | **10000/10000**                                                                                   |
+| 80 MHz | 48, 56, 64, 72, 88 | 2    | 1000 each      | 1000/1000 each                                                                                    |
+| 80 MHz | 96                 | 2    | 1000           | 999: line 667 byte 124 `ef`->`ff`, IO4 short pulse (late side)                                    |
+| 90 MHz | 40                 | 2    | 1000           | 997: bytes 121 `f3`->`73`, 39 `fe`->`7e` (IO7), 37 `60`->`61` (IO0): odd bytes, early side        |
+| 90 MHz | 48                 | 2    | 1000           | 998: the same two IO7 lines                                                                       |
+| 90 MHz | 56, 64             | 2    | 1000           | 1000/1000 each                                                                                    |
+| 90 MHz | 72                 | 2    | 1000           | 997: bytes 164 `f9`->`fb` (IO1), 72 `df`->`ff` (IO5), 124 `ef`->`ff` (IO4): even bytes, late side |
+| 90 MHz | 60                 | 3    | 2391 (stopped) | 2 failures: line 988 byte 40 `20`->`a0`, line 1035 byte 151 `ff`->`7f`, both IO7                  |
+| 90 MHz | 64                 | 3    | 10000          | **10000/10000**                                                                                   |
+| 90 MHz | 64                 | 2    | 10000          | **10000/10000** (180 MB/s)                                                                        |
 
 The extra ground did more than fix IO3: at 80 MHz the window went from a
 few steps (or none) to at least `y48..y92`, and the late edge moved too
@@ -676,14 +705,14 @@ fits a straight line in the period `T = 1000 / f` (ns):
 
     y ≈ 10.5 * T - 54  =  10500 / f(MHz) - 54
 
-| CLK     | best `y` measured | formula |
-| ------- | ----------------- | ------- |
-| 70 MHz  | ~96               | 96      |
-| 75 MHz  | 88                | 86      |
-| 80 MHz  | ~72 (~70 with the extra GND) | 77 |
-| 90 MHz  | 64 (also with the extra GND) | 63 |
-| 100 MHz | 52                | 51      |
-| 110 MHz | 40                | 41      |
+| CLK     | best `y` measured            | formula |
+| ------- | ---------------------------- | ------- |
+| 70 MHz  | ~96                          | 96      |
+| 75 MHz  | 88                           | 86      |
+| 80 MHz  | ~72 (~70 with the extra GND) | 77      |
+| 90 MHz  | 64 (also with the extra GND) | 63      |
+| 100 MHz | 52                           | 51      |
+| 110 MHz | 40                           | 41      |
 
 Within about 5 steps, the resolution of the sweeps (steps of 8). The slope
 means one delay block step is about 1 / (4 * 10.5) ns = 24 ps; the offset is
@@ -703,15 +732,15 @@ they are the centres of the ramp-data windows.
 bytes written and read back per transfer, about 17,800 transfers/s (setup C,
 `l8 q1 k1`, seed 1):
 
-| CLK     | `y`   | transfers | bad | per transfer | READ / WRITE |
-| ------- | ----- | --------- | --- | ------------ | ------------ |
-| 80 MHz  | `y56` | 100,000   | 7   | 7e-5         | 0 / 7        |
-| 80 MHz  | `y68` | 100,000   | 1   | 1e-5         | 0 / 1        |
-| 80 MHz  | `y80` | 2 x 1,000,000 (seeds 1, 7) | 0 | < 1e-6 | 0 / 0   |
-| 80 MHz  | `y80` | 48,580,114 (seed 3, 46 min) | 0 | < 6e-8 | 0 / 0  |
-| 80 MHz  | `y92` | 100,000   | 9   | 9e-5         | 6 / 3        |
-| 90 MHz  | `y64` | 261,030   | 47  | 1.8e-4       | 12 / 35      |
-| 100 MHz | `y50` | 37,015    | 51  | 1.4e-3       | 9 / 42       |
+| CLK     | `y`   | transfers                   | bad | per transfer | READ / WRITE |
+| ------- | ----- | --------------------------- | --- | ------------ | ------------ |
+| 80 MHz  | `y56` | 100,000                     | 7   | 7e-5         | 0 / 7        |
+| 80 MHz  | `y68` | 100,000                     | 1   | 1e-5         | 0 / 1        |
+| 80 MHz  | `y80` | 2 x 1,000,000 (seeds 1, 7)  | 0   | < 1e-6       | 0 / 0        |
+| 80 MHz  | `y80` | 48,580,114 (seed 3, 46 min) | 0   | < 6e-8       | 0 / 0        |
+| 80 MHz  | `y92` | 100,000                     | 9   | 9e-5         | 6 / 3        |
+| 90 MHz  | `y64` | 261,030                     | 47  | 1.8e-4       | 12 / 35      |
+| 100 MHz | `y50` | 37,015                      | 51  | 1.4e-3       | 9 / 42       |
 
 **The 80 MHz window is narrow over long runs: about `y72..y88`**, not the
 `y48..y92` of the 1000-line runs, which can't see error rates of 1e-5.
@@ -775,12 +804,12 @@ FIFO). How it was found:
 
 Results with `u1` (setup C, `l8 q1 k1`, 256 bytes):
 
-| CLK    | PRBS reads              | read calibration, clean `y`   | PRBS writes                 |
-| ------ | ----------------------- | ----------------------------- | --------------------------- |
-| 80 MHz | `y80` 100,000 clean     | `y65..y90` (10,000 per `y`)   | ~1 in 4 bad (loopback run)  |
-| 70 MHz | -                       | `y48..y119` (5,000 per `y`)   | 101 bad in 1,339 (7.5e-2)   |
-| 60 MHz | -                       | `y30..y128+`                  | 100,000 clean               |
-| 50 MHz | -                       | `y20..y128+`                  | 100,000 clean               |
+| CLK    | PRBS reads          | read calibration, clean `y` | PRBS writes                |
+| ------ | ------------------- | --------------------------- | -------------------------- |
+| 80 MHz | `y80` 100,000 clean | `y65..y90` (10,000 per `y`) | ~1 in 4 bad (loopback run) |
+| 70 MHz | -                   | `y48..y119` (5,000 per `y`) | 101 bad in 1,339 (7.5e-2)  |
+| 60 MHz | -                   | `y30..y128+`                | 100,000 clean              |
+| 50 MHz | -                   | `y20..y128+`                | 100,000 clean              |
 
 - **Reads hold at 80 MHz with CLK running continuously.** With 10,000
   reads per `y` the calibration picks `y77` (by hand: `y80`); its clean run
@@ -801,10 +830,10 @@ First the data IDELAYs alone were made variable (opcode `0xD0`, `cw<n>`
 sweeping taps 0..31 on all lines). Setup C, `l8 q1 k1 u1`, 256-byte PRBS
 writes:
 
-| CLK    | data tap sweep (1000 writes per tap, `#` = 10 or more bad) | long runs                                      |
-| ------ | ----------------------------------------------------------- | ---------------------------------------------- |
-| 70 MHz | tap 0: 7 bad, tap 1: 6, taps 2..31 `#`                      | tap 0: 6.1e-3 per write, tap 5: 8.4e-2 (14x worse) |
-| 60 MHz | taps 0..15 clean, 16..23: 1,0,1,1,2,1,4,5, 24..31 `#`       | -                                              |
+| CLK    | data tap sweep (1000 writes per tap, `#` = 10 or more bad) | long runs                                          |
+| ------ | ---------------------------------------------------------- | -------------------------------------------------- |
+| 70 MHz | tap 0: 7 bad, tap 1: 6, taps 2..31 `#`                     | tap 0: 6.1e-3 per write, tap 5: 8.4e-2 (14x worse) |
+| 60 MHz | taps 0..15 clean, 16..23: 1,0,1,1,2,1,4,5, 24..31 `#`      | -                                                  |
 
 - **Writes are a timing problem, and the Au samples too early.** Less data
   delay is better, and at 70 MHz even tap 0 isn't enough; at 60 MHz the
@@ -864,11 +893,11 @@ earlier 10,000-per-y calibration at 80 MHz gave `y65..y90`).
 
 Long write runs at 80 MHz (`--mode write`, 1,000,000 x 256 bytes):
 
-| settings (`-i ...`)  | IO0 at | IO1..IO7 at | bad writes                                   |
-| -------------------- | ------ | ----------- | -------------------------------------------- |
-| `i0,j9`              | s-9    | s-9         | 39 in 264,468 (1.5e-4), stopped: all IO0, 0 read as 1, even bytes |
-| `i0,j12,i3:fe`       | s-12   | s-9         | 1 (IO0, 0 read as 1)                         |
-| `i0,j15,i6:fe`       | s-15   | s-9         | **0**                                        |
+| settings (`-i ...`) | IO0 at | IO1..IO7 at | bad writes                                                        |
+| ------------------- | ------ | ----------- | ----------------------------------------------------------------- |
+| `i0,j9`             | s-9    | s-9         | 39 in 264,468 (1.5e-4), stopped: all IO0, 0 read as 1, even bytes |
+| `i0,j12,i3:fe`      | s-12   | s-9         | 1 (IO0, 0 read as 1)                                              |
+| `i0,j15,i6:fe`      | s-15   | s-9         | **0**                                                             |
 
 IO0 arrives later than the other lines: its window ends a few steps before
 the common one, so it needs its own, later sample point. `j` moves all
@@ -890,14 +919,14 @@ continuously.
 IO0's window at 80 MHz (`--mode write`, IO1..IO7 at s-9, IO0 moved with
 `j<9+d>,i<d>:fe`):
 
-| IO0 later by | IO0 at | bad writes          | errors                                         |
-| ------------ | ------ | ------------------- | ---------------------------------------------- |
-| 0            | s-9    | 1.5e-4              | even bytes, 0 read as 1 (too early)            |
-| 3            | s-12   | 1 in 1,000,000      | even byte, 0 read as 1                         |
-| 6            | s-15   | **0 in 1,000,000**  |                                                |
-| 9            | s-18   | 8 in 1,000,000      | odd bytes, 0 read as 1 (too late)              |
-| 12           | s-21   | 101 in 4,834        | odd bytes                                      |
-| 15           | s-24   | 101 in 145          | odd bytes, up to 5 per transfer, both polarities |
+| IO0 later by | IO0 at | bad writes         | errors                                           |
+| ------------ | ------ | ------------------ | ------------------------------------------------ |
+| 0            | s-9    | 1.5e-4             | even bytes, 0 read as 1 (too early)              |
+| 3            | s-12   | 1 in 1,000,000     | even byte, 0 read as 1                           |
+| 6            | s-15   | **0 in 1,000,000** |                                                  |
+| 9            | s-18   | 8 in 1,000,000     | odd bytes, 0 read as 1 (too late)                |
+| 12           | s-21   | 101 in 4,834       | odd bytes                                        |
+| 15           | s-24   | 101 in 145         | odd bytes, up to 5 per transfer, both polarities |
 
 - At the 1e-6 level IO0 is clean over only about 4..8 steps (~0.4 ns);
   6 is the middle, with ~0.2 ns margin each side. The 1000-per-step sweep
@@ -947,7 +976,8 @@ Br). 80 MHz, `l8 q1 k1 u1`, now 10,000 per step:
   So the deskew gives at least 3 steps (~0.23 ns) each side. This is the
   recommended 80 MHz write setting. Both directions (loop mode) with it,
   **`-i f80,l8,q1,k1,y77,u1,i0,j17,i2:fe,i4:30`: 1,000,000 x 256 bytes
-  each way, 0 bad**.
+  each way, 0 bad**. Longer runs later showed `y77` is too early for
+  reads (see "Long runs at 80 MHz" below): use `y81`.
 
 #### Automatic per-line calibration (2026-12-07)
 
@@ -967,16 +997,16 @@ writes per s (reads: clean `y65..y88`, set `y76`):
   IO7    #########..........................37##################9#######
 ```
 
-| line | clean s      | values | middle |
-| ---- | ------------ | ------ | ------ |
-| IO0  | s-21..s-13   | 9      | s-17   |
-| IO1  | s-21..s-8    | 14     | s-15   |
-| IO2  | s-27..s28    | 56     | s0     |
-| IO3  | s-21..s0     | 22     | s-11   |
-| IO4  | s-18..s0     | 19     | s-9    |
-| IO5  | s-18..s2     | 21     | s-8    |
-| IO6  | s-23..s31    | 55+    | s4+    |
-| IO7  | s-22..s3     | 26     | s-10   |
+| line | clean s    | values | middle |
+| ---- | ---------- | ------ | ------ |
+| IO0  | s-21..s-13 | 9      | s-17   |
+| IO1  | s-21..s-8  | 14     | s-15   |
+| IO2  | s-27..s28  | 56     | s0     |
+| IO3  | s-21..s0   | 22     | s-11   |
+| IO4  | s-18..s0   | 19     | s-9    |
+| IO5  | s-18..s2   | 21     | s-8    |
+| IO6  | s-23..s31  | 55+    | s4+    |
+| IO7  | s-22..s3   | 26     | s-10   |
 
 Set: CLK tap 17, data taps 0 2 17 6 8 9 21 7
 (`-i j17,i0:1,i2:2,i17:4,i6:8,i8:10,i9:20,i21:40,i7:80`).
@@ -1004,11 +1034,11 @@ Set: CLK tap 17, data taps 0 2 17 6 8 9 21 7
 
 The same calibration (`--calibrate 10000 --wcalibrate 10000`), same wiring:
 
-| CLK    | reads: clean `y`                 | writes: IO0 / IO1 window | other lines | all lines together |
-| ------ | -------------------------------- | ------------------------ | ----------- | ------------------ |
-| 80 MHz | `y65..y88` (24)                  | 9 / 14 steps             | 19..56      | 6 steps            |
-| 85 MHz | `y64..y70` (7), errors ~1e-4 on both sides and a single one at `y71` | 6 / 8 steps | 14..52 | 2 steps |
-| 90 MHz | `y66` only, ~1e-4..1e-3 around it | 3 / 5 steps             | 8..47       | none               |
+| CLK    | reads: clean `y`                                                     | writes: IO0 / IO1 window | other lines | all lines together |
+| ------ | -------------------------------------------------------------------- | ------------------------ | ----------- | ------------------ |
+| 80 MHz | `y65..y88` (24)                                                      | 9 / 14 steps             | 19..56      | 6 steps            |
+| 85 MHz | `y64..y70` (7), errors ~1e-4 on both sides and a single one at `y71` | 6 / 8 steps              | 14..52      | 2 steps            |
+| 90 MHz | `y66` only, ~1e-4..1e-3 around it                                    | 3 / 5 steps              | 8..47       | none               |
 
 - Writes shrink as expected (about 9 steps per 0.69 ns shorter
   transfer), and the per-line deskew still finds a setting at 90 MHz, but
@@ -1050,24 +1080,161 @@ Probably not; one calibrated CLK tap for all lines should do.
   `i<n>:<mask>` costs nothing, and it makes a quick board check: a wide
   `cw` window with all lines together means the layout is fine.
 
+#### Long runs at 80 MHz: the real read window (2026-12-07)
+
+With the hand deskew (`-i f80,l8,q1,k1,y77,u1,i0,j17,i2:fe,i4:30`),
+runs of 5 and 20 million transfers found three problems that 1,000,000
+didn't. All are fixed or avoided now:
+
+- **PRBS address overflow (firmware).** `--mode read` and `--mode write`
+  both failed at seed 1 transfer 1109269 with `XFER: HAL error 0x1` (a
+  100 ms timeout). That transfer's seed is `0xFFFFFFCA`. It goes out as
+  the address, and address + 256 bytes passes 4 GB (`DeviceSize = 32`),
+  so the OCTOSPI raises TEF and never ends the data phase. The firmware
+  now clears the top bit of seeds in the top 1 KB. `XFER` errors now
+  also say which step timed out and show the OCTOSPI's `SR`.
+- **IO0 → IO1 crosstalk on reads.** Loop mode failed at transfer 4366010
+  (seed 1) in every run: byte 171 `01` read as `03`, IO1. The bytes
+  around it are `FC 01 DB`: IO0 rises while IO1 stays low and six lines
+  fall, then nearly everything switches back. Loop mode called it
+  `WRITE`, but it is a read error that repeats with the same data (one
+  `READ` among 100 `WRITE`s, and moving IO1's write tap changed
+  nothing). Replaying that transfer (`--only 4366010`): `y77` fails
+  every time, `y78` about 1 in 3, **`y79` and up clean**. A sharp early
+  edge for this one pattern, about once in 4 million random transfers.
+- **Stale preamble (Au).** At `y83`, byte 0 `FD` sometimes read as
+  `FF` (IO1, 4 in 5.7 million), but replaying those transfers never
+  failed. All four followed a read that ended with IO1 = 1, 0: the
+  preamble cycle sent the last two bytes of the previous read (`rd_b0`
+  / `rd_b1` are only loaded at that edge). It now sends `FF`.
+  `y83` afterwards: 6,000,000 clean.
+
+Late side, random data, after the preamble fix (2,000,000 each, or until
+100 bad):
+
+| `y` | bad / transfers | rate   |
+| --- | --------------- | ------ |
+| 83  | 0 / 6,000,000   | -      |
+| 86  | 9 / 2,000,000   | 4.5e-6 |
+| 88  | 30 / 2,000,000  | 1.5e-5 |
+| 90  | 100 / 1,325,101 | 7.5e-5 |
+| 92  | 100 / 388,341   | 2.6e-4 |
+
+- **The read window is `y79..y83`** (5 steps): a sharp early edge set
+  by the crosstalk pattern, a soft late edge (about 3x more errors per
+  2 steps from `y86`).
+- **`-i f80,l8,q1,k1,y81,u1,i0,j17,i2:fe,i4:30`: 20,000,000 loop
+  transfers, 0 bad** (5.12 GB each way, seed 1, which contains all the
+  transfers that failed above). This is the 80 MHz setting with a
+  continuously running clock.
+- The PRBS read calibration (`--calibrate 10000`: `y65..y88`, set
+  `y76`/`y77`) misses both edges. Random data hits the bad patterns
+  only about once in a million transfers, so 10,000 reads per `y` never
+  see them. The earlier 1,000,000-transfer runs at `y75`..`y77` were
+  clean for the same reason. Crafted patterns don't find them either
+  (see "Pattern calibration" below); long runs do.
+- `loop_test.py --only T` (firmware `o<n>`) repeats transfer T on every
+  iteration. A pattern that fails once in millions then fails, or not,
+  on every try, so a `y` or tap change shows its effect in a second.
+
+#### Pattern calibration (2026-12-07)
+
+Can crafted data find the real read window with 10,000 reads per `y`,
+without runs of millions? Not on this wiring. 80 MHz, `-i
+f80,l8,q1,k1,y81,u1,i0,j17,i2:fe,i4:30`:
+
+| calibration                                 | clean       | lines at the edges        |
+| ------------------------------------------- | ----------- | ------------------------- |
+| real window (long runs, above)              | `y79..y83`  | IO1 early                 |
+| `--calibrate 10000` (PRBS)                  | `y64..y88`  | -                         |
+| `--pcalibrate 10000` (12 crafted buffers)   | `y61..y101` | IO1/IO0/IO5 early, IO0/IO5/IO7 late |
+
+The crafted and generic buffers are **milder than random data** on both
+sides. Their `FC 01 FF` chunk (IO1 low, IO0 rising, six lines falling)
+looks like the real `FC 01 DB`, yet it doesn't fail.
+
+Which part of the real data the failure needs (`--pcalibrate 2000
+--pcontext ...`, real bytes around byte 171 in random surroundings):
+
+| context                                  | real bytes                     | early edge  |
+| ---------------------------------------- | ------------------------------ | ----------- |
+| whole transfer                           | 0..255                         | `y79`       |
+| ±64, ±16, ±8                             |                                | `y80`       |
+| ±4                                       | `C7 50 81 FC [01] DB FE 0F AB` | `y79`       |
+| 4 before                                 | `C7 50 81 FC [01]`             | `y79`       |
+| **3 before**                             | **`50 81 FC [01]`**            | **`y81`**   |
+| 4 after                                  | `[01] DB FE 0F AB`             | `y26`       |
+| ±2                                       | `81 FC [01] DB FE`             | `y25`       |
+| ±1                                       | `FC [01] DB`                   | `y25`       |
+| 0                                        | `[01]`                         | `y60`       |
+
+- Only the bytes before matter, and three are enough: `50 81 FC 01`.
+- With byte 168 random (±2) it never fails, even though all four random
+  bytes had IO1 = 0 there too, so IO1's own low run isn't the trigger.
+  One of them was `54`, which differs from the real `50` only in IO2.
+
+Bit-level knockout (`--pcontext 3:0:K:M`, 2000 reads per `y`): each line
+of bytes 168..170 flipped in turn. "Needed" = flipping it removes the
+failure (window starts at `y25`/`y26` instead of about `y80`):
+
+| byte | value | needed                                             | don't matter                          |
+| ---- | ----- | -------------------------------------------------- | ------------------------------------- |
+| 168  | `50`  | IO0, IO3, IO4, IO6; IO2 partly (fails up to `y52`) | IO1, IO5, IO7                         |
+| 169  | `81`  | IO1..IO6                                           | IO7; IO0 hardly (fails up to `y73`)   |
+| 170  | `FC`  | all 8                                              | -                                     |
+
+- **No single aggressor:** about 18 specific bits over the three
+  transfers before byte 171 (plus those of 171 itself, not tested). Any
+  change to the large `FC` -> `01` switch removes the failure.
+- **Which wires switch matters, not only how many.** Flipping IO1, IO2,
+  IO3 or IO5 in byte 168 gives the same number of rising and falling
+  lines at every transition, yet IO1 and IO5 still fail, IO3 is clean
+  and IO2 partly.
+- **The memory is about 3 transfers (~19 ns at 6.25 ns per transfer).**
+  Crosstalk between neighbouring wires would act at once; this looks
+  more like ringing in the shared ground/return path, set off by a
+  particular switching sequence.
+- **That also explains the rarity:** with roughly 25 required bits, random
+  data matches at a given byte about once in 2^25. Over ~250 positions per
+  transfer that's about once per 100,000..300,000 transfers. Observed:
+  once in about 4 million, the same rough range given the partly needed
+  bits and the byte parity.
+
+**Conclusion:** the failure depends on the exact switching of most lines
+over 3 transfers (which wires run together, their returns). That is
+specific to this wiring. A generic set can't cover all such histories:
+for 7 aggressors over 4 transfers that's about 2^28 cases, of which only a
+few are bad on a given board. Random data hits this one about once in 4
+million transfers. Practical options are long runs (as done for `y81`),
+or **harvesting**: run random transfers at a `y` just outside the PRBS
+window, where the rare patterns fail far more often, keep the transfers
+that fail, and calibrate by replaying them. That adapts to any board
+without knowing the physics (not built yet). On a board with matched
+traces over a ground plane, couplings like this should be much weaker,
+and PRBS calibration may well be enough.
+
 ### Recommended settings per CLK rate
+
+With a continuously running clock (`u1`) the 80 MHz setting is
+**`-i f80,l8,q1,k1,y81,u1,i0,j17,i2:fe,i4:30`** (20,000,000 loop transfers
+clean, see "Long runs at 80 MHz" above). The table below is older.
 
 These were all found with the HAL's byte-by-byte FIFO access (`u0`), so
 CLK stalled between data cycles (see the previous section). With a
 continuously running clock reads still pass at 80 MHz, but writes only up
 to 60 MHz.
 
-| CLK     | MB/s | settings (`l8 q1`, `w196`) | likely window | data | setup | basis |
-| ------- | ---- | -------------------------- | ------------- | ---- | ----- | ----- |
-| 10 MHz  | 20   | `q0 y0`, or `q1 k1 y64`    | not critical (`q1` needs `y` > 0) | ramp | A | 20-100 lines |
-| 50 MHz  | 100  | `q0 k1 y64`                | `y32..y128`   | ramp | A | 50 lines each |
-| 70 MHz  | 140  | `k1 y96`                   | `y88..y104`   | random | A | 10000 |
-| 75 MHz  | 150  | `k1 y88`                   | `y76..y100`   | random | B | 2 x 10000 |
-| 80 MHz  | 160  | **`k1 y80`**               | `y72..y88` in long runs (`y48..y92` in 1000-line runs) | random | C | `y80` 2 x 10000 lines, 2 x 1,000,000 and 48,580,114 (46 min) loop transfers clean; `y68`, `y92` ~1e-5..1e-4 |
-| 90 MHz  | 180  | `k1 y64`                   | none: 1.8e-4 errors per transfer | random | C | 2 x 10000 lines; 261,030 loop transfers: 47 bad |
-| 100 MHz | 200  | `k1 y62`                   | `y48..y76`    | ramp only; random best 185/200; loop `y50` 1.4e-3 | A (loop: C) | 1000 |
-| 110 MHz | 220  | `k1 y52`                   | `y48..y56`    | ramp only; random best 178/200 | A | 2 x 10000 |
-| 120 MHz | -    | fails (WRITE and READ)     | -             | - | A | - |
+| CLK     | MB/s | settings (`l8 q1`, `w196`) | likely window                                          | data                                              | setup       | basis                                                                                                       |
+| ------- | ---- | -------------------------- | ------------------------------------------------------ | ------------------------------------------------- | ----------- | ----------------------------------------------------------------------------------------------------------- |
+| 10 MHz  | 20   | `q0 y0`, or `q1 k1 y64`    | not critical (`q1` needs `y` > 0)                      | ramp                                              | A           | 20-100 lines                                                                                                |
+| 50 MHz  | 100  | `q0 k1 y64`                | `y32..y128`                                            | ramp                                              | A           | 50 lines each                                                                                               |
+| 70 MHz  | 140  | `k1 y96`                   | `y88..y104`                                            | random                                            | A           | 10000                                                                                                       |
+| 75 MHz  | 150  | `k1 y88`                   | `y76..y100`                                            | random                                            | B           | 2 x 10000                                                                                                   |
+| 80 MHz  | 160  | **`k1 y80`**               | `y72..y88` in long runs (`y48..y92` in 1000-line runs) | random                                            | C           | `y80` 2 x 10000 lines, 2 x 1,000,000 and 48,580,114 (46 min) loop transfers clean; `y68`, `y92` ~1e-5..1e-4 |
+| 90 MHz  | 180  | `k1 y64`                   | none: 1.8e-4 errors per transfer                       | random                                            | C           | 2 x 10000 lines; 261,030 loop transfers: 47 bad                                                             |
+| 100 MHz | 200  | `k1 y62`                   | `y48..y76`                                             | ramp only; random best 185/200; loop `y50` 1.4e-3 | A (loop: C) | 1000                                                                                                        |
+| 110 MHz | 220  | `k1 y52`                   | `y48..y56`                                             | ramp only; random best 178/200                    | A           | 2 x 10000                                                                                                   |
+| 120 MHz | -    | fails (WRITE and READ)     | -                                                      | -                                                 | A           | -                                                                                                           |
 
 Setup: **A** = unused Ft board stacked between the Au and the Br, original
 GND wires; **B** = Br directly on the Au; **C** = B plus one extra GND wire,
