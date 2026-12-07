@@ -165,6 +165,8 @@ NUCLEO_SETTINGS = {
     "w": ("warmup bytes", range(0, 197, 2)),
     "e": ("write data (0 = fox text, 1 = echo of the read)", range(2)),
     "u": ("FIFO access (0 = HAL bytes, 1 = 32-bit)", range(2)),
+    "i": ("Au input delay tap (all lines, or i<n>:<hex mask>)", range(32)),
+    "j": ("Au CLK input delay tap", range(32)),
 }
 
 
@@ -178,14 +180,25 @@ def parse_init(spec):
     cmds = []
     for x in items:
         key, val = x[:1], x[1:]
+        mask = ""
+        if key == "i" and ":" in val:
+            # i<tap>:<hex mask>: only the lines in the mask (bit n = IOn)
+            val, mask = val.split(":", 1)
+            try:
+                m = int(mask, 16)
+            except ValueError:
+                m = -1
+            if not 1 <= m <= 0xFF:
+                raise ValueError(f"'{x}': line mask must be hex 1..ff")
+            mask = f":{m:x}"
         if key not in NUCLEO_SETTINGS or not val.isdigit():
-            raise ValueError(f"'{x}': expected f<MHz>, l<n>, q<n>, d<n>, y<n>, k<n>, w<n>, e<n> or u<n>")
+            raise ValueError(f"'{x}': expected f<MHz>, l<n>, q<n>, d<n>, y<n>, k<n>, w<n>, e<n>, u<n>, i<n> or j<n>")
         what, allowed = NUCLEO_SETTINGS[key]
         if int(val) not in allowed:
             raise ValueError(f"'{x}': {what} must be one of {list(allowed)}"
                              if len(allowed) < 5 else
                              f"'{x}': {what} must be {allowed[0]}..{allowed[-1]}")
-        cmds.append(key + str(int(val)))
+        cmds.append(key + str(int(val)) + mask)
     return cmds
 
 

@@ -54,8 +54,8 @@ PF7), plus DQS:
 ## Transaction format
 
 Clock mode 0. The instruction is 8 SDR cycles on IO0, MSB first; the opcode
-gives the data width. Only the PRBS opcodes have an address phase (the
-seed: 32 SDR cycles on IO0, MSB first). The data phase is DTR. The opcodes
+gives the data width. Only the PRBS and input delay opcodes have an
+address phase (32 SDR cycles on IO0, MSB first). The data phase is DTR. The opcodes
 are made up (only 0x0D is a flash DTR read) and differ from the SDR ones, so
 the SDR firmware gets no answer from this design instead of garbage:
 
@@ -67,7 +67,8 @@ the SDR firmware gets no answer from this design instead of garbage:
 | loop write           | `0x1E` | `0x4E`  | `0x9E`  | 0            | as write, but no echo, no DRQ   |
 | PRBS write (+ seed)  | `0xA1` | `0xA4`  | `0xA8`  | 0            | checked by the Au, also stored  |
 | PRBS read (+ seed)   | `0xB1` | `0xB4`  | `0xB8`  | 8            | PRBS from the seed, any length  |
-| status read          | `0xC1` | `0xC4`  | `0xC8`  | 8            | 20 status bytes, then 0xFF      |
+| status read          | `0xC1` | `0xC4`  | `0xC8`  | 8            | 29 status bytes, then 0xFF      |
+| set input delay      | `0xD0` | `0xD0`  | `0xD0`  | -            | none (address: tap, lines/CLK)  |
 
 - Per CLK cycle: 8 lines carry 2 bytes, 4 lines 1 byte (high nibble on the
   rising edge), 1 line 2 bits (write on IO0, read on IO1).
@@ -111,7 +112,17 @@ the SDR firmware gets no answer from this design instead of garbage:
   write is compared byte by byte in the Au, so only writes can go wrong; the
   result is in the status bytes (no echo, no DRQ; the data is also stored,
   so a loop read shows what arrived).
-- **Status read** (no address phase), 20 bytes, big-endian:
+- **Set input delay** (`0xD0`, for calibrating writes): sets an IDELAY
+  tap (0..31, 78 ps each) on the Au's IO inputs or on its CLK input, i.e.
+  where it samples instructions and write data. A data tap makes it sample
+  earlier in each transfer, a CLK tap later (and the read data and DQS go
+  out later with it). The address carries the tap in bits 12..8, the lines
+  in bits 23..16 (bit n = IOn, 0 = all), and bit 24 = 1 for CLK (then the
+  lines are ignored); bit 0 can't be used (see the even seeds above). No
+  data phase (any data is ignored). The taps are loaded once NCS is high
+  again, so the transaction itself still uses the old ones. At power-up
+  the lines get `IN_DELAY` (12) and CLK gets `CLK_DELAY` (0).
+- **Status read** (no address phase), 29 bytes, big-endian:
 
   | Bytes  | Meaning                                                   |
   | ------ | --------------------------------------------------------- |
@@ -123,6 +134,8 @@ the SDR firmware gets no answer from this design instead of garbage:
   | 11     | `0x5A` (marks a status read)                              |
   | 12..15 | PRBS writes since power-up (wraps)                        |
   | 16..19 | of these, writes with a bad byte (wraps)                  |
+  | 20..27 | input delay tap of IO0..IO7, as the IDELAYs report it     |
+  | 28     | CLK input delay tap                                       |
 
   A wrong seed (bytes 0..3) makes nearly every byte bad, which tells a
   corrupted address phase from data errors. The counters are never
@@ -135,7 +148,7 @@ Only `src/ospi_peripheral.sv` differs from `../nucleo_ospi` in substance;
 
 - **I/O cells.** CLK drives a BUFIO for the I/O cells and a BUFR for the
   fabric logic (falling edge only), as before. The I/O registers become DDR:
-  - inputs: IDELAYE2 (fixed) -> IDDR in `SAME_EDGE` mode. At each rising
+  - inputs: IDELAYE2 (`VAR_LOAD`) -> IDDR in `SAME_EDGE` mode. At each rising
     edge it gives that edge's sample and the falling edge's before it; the
     fabric keeps the rising sample for one more cycle, so it gets both
     transfers of a cycle together, one falling edge later.
@@ -150,10 +163,23 @@ Only `src/ospi_peripheral.sv` differs from `../nucleo_ospi` in substance;
   bytes), so an 8-line cycle reads or writes two bytes at once.
 - **IDELAY.** CLK reaches the IDDRs through BUFIO about 2.3 ns later than the
   data, and with DHQC the Nucleo changes the data only a quarter period after
-  each edge: without help the write hold check fails above ~90 MHz. A fixed
-  IDELAYE2 of `IN_DELAY` = 5 taps (78 ps each, plus about 0.75 ns of its
-  own) centres the window. The IDELAYs need an IDELAYCTRL with a 200 MHz
-  reference clock: an MMCM in `alchitry_top.sv` (100 MHz x 10 / 5).
+  each edge: in the timing model the write hold check fails above ~90 MHz
+  without help. So every IO input has an IDELAYE2 (78 ps per tap, plus
+  about 0.7 ns of its own), and so does CLK, before its BUFIO and BUFR:
+  what counts is the difference. The power-up taps (`IN_DELAY` = 12 on the
+  data, `CLK_DELAY` = 0) centre the window in the timing model, the same
+  point as the earlier data-only IDELAY at tap 5. On the hardware the
+  window is elsewhere (writes want a later sample, see "Write calibration"
+  below), so all IDELAYs are in `VAR_LOAD` mode and opcode `0xD0` changes
+  them at run time (`cw<n>` in the Nucleo). They are loaded from the
+  100 MHz clk domain: the new tap and line mask are set in the CLK domain,
+  a toggle is synchronised to clk, and the load happens once NCS is high
+  (CLK stopped, so tap and mask are stable). `VAR_LOAD` ignores
+  `IDELAY_VALUE`, so the power-up taps are loaded 2.55 us after
+  configuration; Vivado still times the paths at `IDELAY_VALUE`, so the
+  timing table below is for the power-up taps. The IDELAYs need an
+  IDELAYCTRL with a 200 MHz reference clock: an MMCM in `alchitry_top.sv`
+  (100 MHz x 10 / 5).
 - NCS handling (async preset, glitch filter) is unchanged.
 
 ## Scripts
@@ -167,11 +193,13 @@ Only `src/ospi_peripheral.sv` differs from `../nucleo_ospi` in substance;
 | `./serial_test.py -n 100 -i f50,l8,q0,y40` | round trip with READ and WRITE checks; `-i` sets up the Nucleo first                        |
 | `./loop_test.py -n 100000 -i f100,l8,q1,y64` | loopback test run by the Nucleo without the serial ports (at bus speed only with `u1`); only errors come back                       |
 | `./loop_test.py --mode write -i f60,l8,q1,k1,y79,u1` | PRBS test of one direction (`--mode read` / `write`); `--calibrate [N]` finds `y` first |
+| `./loop_test.py --calibrate --wcalibrate --cal-only -i f70,l8,q1,k1,u1` | calibrate reads (`y`), then writes (the Au's data/CLK input delays) |
 
 `serial_test.py -i` takes the Nucleo_OSPI_DTR settings: `f<MHz>`, `l<n>`,
 `q<n>` (DQS), `y<n>` and `k<n>` (delay block unit and tap), `d<n>`,
-`w<n>` (warmup read length, see below), `e<n>` (write data) and `u<n>` (`u1`: 32-bit
-FIFO access, CLK runs continuously); the positional form is `f,l` (`-i 50,8`). There is no `s<n>`: DTR needs the
+`w<n>` (warmup read length, see below), `e<n>` (write data), `u<n>` (`u1`: 32-bit
+FIFO access, CLK runs continuously), `i<n>` (the Au's input delay tap
+on all data lines, 0..31) and `j<n>` (its CLK input delay tap, 0..31); the positional form is `f,l` (`-i 50,8`). There is no `s<n>`: DTR needs the
 sample shift off.
 
 Each test line starts with its 6-digit number, so `--start <n>` (number
@@ -223,6 +251,14 @@ from the PC through the Au's serial port.
   longest clean run; it prints a map (`.` clean, `1`-`9` bad transfers,
   `#` 10 or more). `--cal-only` stops after that. Writes don't depend on
   `y`, so this is a pure read calibration.
+- `--wcalibrate [N]` does the same for writes (`cw<n>` in the Nucleo): for
+  each skew s = data tap - CLK tap from -31 to 31 (s >= 0: data tap s, CLK
+  tap 0; s < 0: data tap 0, CLK tap -s; larger s = earlier sample) N PRBS
+  writes (default 1000), then the middle of the longest clean run of s. The Nucleo reads the Au's
+  write counters (status bytes 12..19) after every 100 writes, so the
+  writes go back to back; writes the Au didn't count (opcode or seed lost)
+  are bad too. The status reads need working reads, so with both options
+  `--calibrate` runs first.
 - `--mode loopprbs`: the loopback test (loop write + loop read, no address
   phase) with the bytes the PRBS tests use for each transfer; tells a data
   pattern problem from one of the PRBS framing.
@@ -231,8 +267,10 @@ from the PC through the Au's serial port.
   CLK between data cycles and the test doesn't run at bus speed (see "PRBS
   tests and a continuously running clock").
 
-The testbench runs the serial_test.py sequence for 1, 4 and 8 lines, without
-and with DQS:
+The testbench first checks the input delay opcode (power-up taps in the
+status, PRBS writes at taps 0, 12, 24 and 5, per-line masks, no serial
+output or DRQ), then runs the serial_test.py sequence for 1, 4 and 8 lines,
+without and with DQS:
 
 - the controller model writes a quarter cycle after each edge (DHQC), with
   the padding cycle,
@@ -250,7 +288,7 @@ and with DQS:
 - a 196-byte read and 256-byte write round fills the echo FIFO, and a last
   round puts NCS glitches in a read and a write.
 
-All 19 rounds pass (with the unisims IDDR/ODDR/IDELAY models). The
+All 20 rounds pass (with the unisims IDDR/ODDR/IDELAY models). The
 controller model doesn't clear address bit 0 as the real OCTOSPI does in
 octal DTR, and its CLK never stalls.
 
@@ -262,16 +300,22 @@ by CLK, worst slack in ns:
 
 | CLK     | write setup | write hold | sck internal |
 | ------- | ----------- | ---------- | ------------ |
-| 50 MHz  | 3.02        | 3.03       | 6.12         |
-| 75 MHz  | 1.35        | 1.36       | 2.78         |
-| 100 MHz | 0.52        | 0.53       | 1.12         |
-| 110 MHz | 0.29        | 0.30       | 0.66         |
-| 125 MHz | 0.02        | 0.03       | 0.12         |
-| 140 MHz | -0.20       | -0.18      | -0.31        |
+| 50 MHz  | 2.65        | 2.69       | 5.75         |
+| 75 MHz  | 0.98        | 1.02       | 2.41         |
+| 100 MHz | 0.15        | 0.19       | 0.75         |
+| 110 MHz | -0.08       | -0.04      | 0.29         |
+| 125 MHz | -0.35       | -0.31      | -0.26        |
+| 140 MHz | -0.57       | -0.53      | -0.68        |
 
-(With the PRBS opcodes. The PRBS write check is pipelined: the IDDR data
-arrives half a period before the falling edge that processes it, and a
-compare plus counter in that half period cost 1.2 ns of slack.)
+(With the PRBS opcodes, the input/CLK delay opcode and the CLK IDELAY,
+power-up taps. The PRBS write check is pipelined: the IDDR data arrives
+half a period before the falling edge that processes it, and a compare
+plus counter in that half period cost 1.2 ns of slack. The tap bytes in the
+status lowered sck internal by 0.35 ns at 100 MHz. The CLK IDELAY's own
+spread between corners cost about 0.75 ns of write window: setup + hold
+was 1.05 ns at 100 MHz with the data IDELAY only.) Each step of s (one tap)
+moves the sample point 78 ps. The read clock-to-out is 3.44..9.13 ns now
+(was 3.19..8.30), the CLK IDELAY's own delay; DQS moves with the data.
 
 Reads (Au -> Nucleo) can't be checked like that. Each transfer is on the
 pins for only half a period, and the Au's clock-to-out time (CLK pin to data
@@ -739,12 +783,126 @@ Results with `u1` (setup C, `l8 q1 k1`, 256 bytes):
 - **Writes with a continuously running clock are limited to 60 MHz** with
   this Au design. The errors are single bits, almost always 0 read as 1,
   mostly IO0/IO1, anywhere in the transfer. Reads have `y` (centred by
-  calibration); write sampling in the Au is a fixed IDELAY (`IN_DELAY` = 5
-  taps, from the timing model, never measured). Next step (not done yet):
-  IDELAY in VAR_LOAD mode, set by an opcode, and a write calibration with
-  PRBS writes like `c<n>` for reads.
+  calibration); write sampling in the Au was a fixed IDELAY (`IN_DELAY` = 5
+  taps, from the timing model, never measured). See "Write calibration"
+  below.
 - With `u1` the throughput is limited by the CPU, not the bus: about 20-23
   MB/s one way. The full 160 MB/s at 80 MHz would need DMA (MDMA).
+
+### Write calibration (2026-12-07)
+
+First the data IDELAYs alone were made variable (opcode `0xD0`, `cw<n>`
+sweeping taps 0..31 on all lines). Setup C, `l8 q1 k1 u1`, 256-byte PRBS
+writes:
+
+| CLK    | data tap sweep (1000 writes per tap, `#` = 10 or more bad) | long runs                                      |
+| ------ | ----------------------------------------------------------- | ---------------------------------------------- |
+| 70 MHz | tap 0: 7 bad, tap 1: 6, taps 2..31 `#`                      | tap 0: 6.1e-3 per write, tap 5: 8.4e-2 (14x worse) |
+| 60 MHz | taps 0..15 clean, 16..23: 1,0,1,1,2,1,4,5, 24..31 `#`       | -                                              |
+
+- **Writes are a timing problem, and the Au samples too early.** Less data
+  delay is better, and at 70 MHz even tap 0 isn't enough; at 60 MHz the
+  clean run starts at tap 0, so its other edge is out of reach. Delaying
+  the data can only move the sample point earlier.
+- The errors are single bits, almost all 0 read as 1 (the previous
+  transfer's 1), mostly in even bytes (the rising-edge transfer). At tap 0
+  only IO0 and IO1 fail; at tap 5 also IO3, IO4, IO7. So IO0/IO1 arrive
+  latest, or have the slowest falling edges.
+- The timing model put the risk on the other side (CLK late, hold), so the
+  Nucleo's outputs or the wires are later than DS13313 + 0.5 ns skew
+  assume.
+
+So CLK got an IDELAY as well (before BUFIO and BUFR): delaying it moves the
+sample point later. `0xD0` with bit 24 sets it, and `cw<n>` now sweeps the
+skew s = data tap - CLK tap from -31 to 31 (about -2.4..+2.4 ns; the
+fixed parts of the two IDELAYs about cancel). Power-up `IN_DELAY` 12 / `CLK_DELAY` 0 is about the old tap 5; the old tap
+0 is about s = 6..8 now. If one CLK tap helps all lines but IO0/IO1 still
+lead the errors, the per-line data taps (`i<n>:<mask>`) can delay the other
+lines to match.
+
+With the CLK IDELAY, 70 MHz (`l8 q1 k1 y83 u1`, 1000 writes per s; the
+read calibration was unchanged, `y46..y120`):
+
+```
+  s -31..  0  ####5.........................1.
+  s   1.. 31  ..3.38#########################
+```
+
+Clean `s-26..s-2` (25 values, about 2 ns), set `s-14` = data tap 0, CLK
+tap 14 (`i0,j14`): the sample point moved about 1.1 ns later than the
+data-only IDELAY at tap 0 allowed. Both edges of the window are now in the
+sweep: s <= -27 samples too late, s >= 6 too early (single errors already
+at s-1, s3, s5). Where nothing was clean before, writes at 70 MHz now have
+a window of about 2 ns.
+
+Long run at `s-14` (`-i f70,l8,q1,k1,y83,u1,i0,j14`, `--mode write`):
+**1,000,000 PRBS writes of 256 bytes, 0 bad** (< 3e-6 per transfer, 95%),
+where the data-only IDELAY gave 7.5e-2 at tap 5 and 6.1e-3 at tap 0.
+
+80 MHz, same setup, 1000 per step:
+
+```
+  y   1.. 32  ##############################9#
+  y  33.. 64  #5947512151.1..2...1............
+  y  65.. 96  ......................1.1..1..33
+  y  97..128  6###############################
+  s -31..  0  ##############5..............166
+  s   1.. 31  ###############################
+```
+
+Writes: clean `s-16..s-3` (14 values, about 1.1 ns), set `s-9` (`i0,j9`).
+The window is 11 steps narrower than at 70 MHz, about the 0.9 ns shorter
+transfer; the late edge moved in by 10 steps, the early edge by about 1.
+Reads: clean `y53..y86`, set `y69`, with single errors on both sides (the
+earlier 10,000-per-y calibration at 80 MHz gave `y65..y90`).
+
+Long write runs at 80 MHz (`--mode write`, 1,000,000 x 256 bytes):
+
+| settings (`-i ...`)  | IO0 at | IO1..IO7 at | bad writes                                   |
+| -------------------- | ------ | ----------- | -------------------------------------------- |
+| `i0,j9`              | s-9    | s-9         | 39 in 264,468 (1.5e-4), stopped: all IO0, 0 read as 1, even bytes |
+| `i0,j12,i3:fe`       | s-12   | s-9         | 1 (IO0, 0 read as 1)                         |
+| `i0,j15,i6:fe`       | s-15   | s-9         | **0**                                        |
+
+IO0 arrives later than the other lines: its window ends a few steps before
+the common one, so it needs its own, later sample point. `j` moves all
+lines later, `i<n>:fe` gives IO1..IO7 the same taps back, so only IO0
+moves. With IO0 6 steps later, **80 MHz writes with a continuously running
+CLK are clean** (< 3e-6 per transfer, 95%), where without the CLK IDELAY
+about 1 in 4 failed. `cw<n>` sweeps all lines together; a per-line sweep
+would find this automatically.
+
+Reads with these taps (`--calibrate 10000`): clean `y65..y86`, set `y75`
+(the same window as before the CLK IDELAY: DQS moves with the data), then
+1,000,000 PRBS reads clean. Both directions, loop mode (write, read back,
+compare): **`-i f80,l8,q1,k1,y75,u1,i0,j15,i6:fe`, 1,000,000 x 256 bytes
+each way, 0 bad**. So with the write sampling calibrated (CLK IDELAY, IO0
+deskewed), 80 MHz octal DTR holds in both directions with CLK running
+continuously.
+
+IO0's window at 80 MHz (`--mode write`, IO1..IO7 at s-9, IO0 moved with
+`j<9+d>,i<d>:fe`):
+
+| IO0 later by | IO0 at | bad writes          | errors                                         |
+| ------------ | ------ | ------------------- | ---------------------------------------------- |
+| 0            | s-9    | 1.5e-4              | even bytes, 0 read as 1 (too early)            |
+| 3            | s-12   | 1 in 1,000,000      | even byte, 0 read as 1                         |
+| 6            | s-15   | **0 in 1,000,000**  |                                                |
+| 9            | s-18   | 8 in 1,000,000      | odd bytes, 0 read as 1 (too late)              |
+| 12           | s-21   | 101 in 4,834        | odd bytes                                      |
+| 15           | s-24   | 101 in 145          | odd bytes, up to 5 per transfer, both polarities |
+
+- At the 1e-6 level IO0 is clean over only about 4..8 steps (~0.4 ns);
+  6 is the middle, with ~0.2 ns margin each side. The 1000-per-step sweep
+  showed 14 clean steps for all lines: it can't see 1e-5 errors. For
+  margin, 70 MHz (a ~0.9 ns wider window) is the safe rate.
+- The early edge fails in even bytes (the transfer sampled at the rising
+  CLK edge), the late edge in odd bytes (sampled at the falling edge). So
+  the rising- and falling-edge transfers have offset windows, and only
+  their overlap is usable: what a CLK with a longer high than low phase at
+  the Au (or asymmetric CLK edges) would do. The IDDR samples both edges
+  of the same clock, so no delay can correct that; a scope on CLK at the
+  Au pin (high vs low time at 80 MHz) would show it.
 
 ### Recommended settings per CLK rate
 
@@ -866,7 +1024,10 @@ DTR with DQS is reliable for any data at 80 MHz (`k1 y80`, window about
 `y72..y88`, 48.6 million random 256-byte loop transfers in 46 minutes, plus 2 x 1,000,000, without an
 error), **with the HAL's stalling FIFO access**. With CLK running
 continuously, reads still hold at 80 MHz but writes only up to 60 MHz, with
-the Au's fixed input delay (write calibration is the open next step).
+the Au's fixed input delay. With the write sampling calibrated (data and
+CLK IDELAYs, IO0 6 taps later than the other lines; "Write calibration"
+above), 80 MHz is clean in both directions with CLK running continuously
+too (1,000,000 loop transfers).
 With the stalled clock, 80 MHz is the realistic limit of this setup. 90 MHz (`k1 y64`) may or may
 not work depending on the wiring: it passed 2 x 10000 random lines, but
 the loop test found 1.8e-4 errors per transfer. Settings for every rate

@@ -16,6 +16,8 @@
 //  - reads with DQS: samples a quarter cycle after each DQS edge (what the
 //    delay block is for).
 //
+// The first round checks the input delay opcode (0xD0): the power-up taps in
+// the status, PRBS writes at several data taps and CLK taps, per-line masks.
 // Then a loopback round for each width (loop write, loop read twice, no
 // serial output, no DRQ). The last normal round reads 196 and writes 256
 // bytes (the most the Au keeps), so the echo FIFO fills up and COPY has to
@@ -266,7 +268,7 @@ module tb;
     // the Au must not drive the bus while it is selected but not reading
     always @(m_in)
         if (m_oe != 8'h00 && $isunknown(m_in & m_oe)) begin
-            $error("bus contention: %b", m_in);
+            $error("bus contention: %b at %0t, t_q %b phase %0d op %h", m_in, $time, dut.ospi.t_q, dut.ospi.phase, dut.ospi.dbg_op);
             errors++;
         end
 
@@ -413,18 +415,97 @@ module tb;
 
     int exp_xfers = 0;                  // PRBS writes so far
     int exp_badx  = 0;                  // of these with a bad byte
+    u8  exp_tap[8] = '{default: 8'd12}; // IDELAY taps: IN_DELAY in alchitry_top
+    u8  exp_ctap   = 8'd0;              // CLK IDELAY tap: CLK_DELAY
 
     task automatic check_status(int width, bit use_dqs, logic [31:0] seed,
                                 int cnt, int bad, int first, int bits);
         bytes_t st, want;
-        ospi_read(width, 22, use_dqs, st, st_op(width));
+        ospi_read(width, 31, use_dqs, st, st_op(width));
         want = '{seed[31:24], seed[23:16], seed[15:8], seed[7:0],
                  u8'(cnt >> 8), u8'(cnt), u8'(bad >> 8), u8'(bad),
                  u8'(first >> 8), u8'(first), u8'(bits), 8'h5A,
                  u8'(exp_xfers >> 24), u8'(exp_xfers >> 16), u8'(exp_xfers >> 8), u8'(exp_xfers),
-                 u8'(exp_badx >> 24), u8'(exp_badx >> 16), u8'(exp_badx >> 8), u8'(exp_badx),
-                 8'hff, 8'hff};
+                 u8'(exp_badx >> 24), u8'(exp_badx >> 16), u8'(exp_badx >> 8), u8'(exp_badx)};
+        foreach (exp_tap[k]) want.push_back(exp_tap[k]);
+        want.push_back(exp_ctap);
+        want.push_back(8'hff);
+        want.push_back(8'hff);
         compare("status", st, want);
+    endtask
+
+    // set input delay (0xD0): tap for the lines in mask (0 = all). The
+    // controller sends only the instruction and the address.
+    task automatic set_delay(int tap, u8 mask);
+        #500;                           // NCS high long enough after the last one
+        send_op(8'hD0, 1'b1, {8'h00, mask, 3'b000, 5'(tap), 8'h00});
+        end_xfer();
+        foreach (exp_tap[k])
+            if (mask == 0 || mask[k]) exp_tap[k] = u8'(tap);
+    endtask
+
+    // the same for CLK's IDELAY (address bit 24; the mask is ignored)
+    task automatic set_clk_delay(int tap);
+        #500;
+        send_op(8'hD0, 1'b1, {8'h01, 8'h5A, 3'b000, 5'(tap), 8'h00});
+        end_xfer();
+        exp_ctap = u8'(tap);
+    endtask
+
+    // input delay: power-up value, set all lines, PRBS writes still clean at
+    // several taps, per-line masks; then back to IN_DELAY
+    task automatic delay_round(int i);
+        logic [31:0] seed = 32'hCAFE_0000 + i * 2;
+        int taps[4] = '{0, 12, 24, 12};
+        int ctaps[3] = '{12, 24, 0};    // with the data taps at 0
+        $display("%0t: round %0d: input delay", $time, i);
+        rxq.delete();
+        // first round: nothing since power-up but the taps (IN_DELAY,
+        // CLK_DELAY)
+        check_status(8, 1'b1, 32'h0, 0, 0, 16'hffff, 0);
+        foreach (taps[t]) begin
+            set_delay(taps[t], 8'h00);
+            #500;
+            ospi_write(8, prbs(seed, 64), pw_op(8), 1'b1, seed);
+            exp_xfers++;
+            #500;
+            check_status(8, 1'b1, seed, 64, 0, 16'hffff, 0);
+        end
+        // CLK delayed instead of the data (reads with DQS: the read data
+        // goes out later too, DQS with it)
+        set_delay(0, 8'h00);
+        foreach (ctaps[t]) begin
+            set_clk_delay(ctaps[t]);
+            #500;
+            ospi_write(8, prbs(seed, 64), pw_op(8), 1'b1, seed);
+            exp_xfers++;
+            #500;
+            check_status(8, 1'b1, seed, 64, 0, 16'hffff, 0);
+        end
+        set_delay(3, 8'h81);            // IO0 and IO7
+        #500;
+        set_delay(17, 8'h10);           // IO4
+        #500;
+        check_status(8, 1'b1, seed, 64, 0, 16'hffff, 0);
+        // a set_delay mustn't change the PRBS statistics, and with 4 lines
+        // only the taps of IO0..IO3 matter: write with 4 lines
+        #500;
+        ospi_write(4, prbs(seed, 32), pw_op(4), 1'b1, seed);
+        exp_xfers++;
+        #500;
+        check_status(4, 1'b0, seed, 32, 0, 16'hffff, 0);
+        set_delay(12, 8'h00);
+        #500;
+        check_status(8, 1'b0, seed, 32, 0, 16'hffff, 0);
+        #(20 * BIT_NS);
+        if (rxq.size() != 0) begin
+            $error("delay: %0d bytes on the serial port", rxq.size());
+            errors++;
+        end
+        if (drq) begin
+            $error("delay: DRQ raised");
+            errors++;
+        end
     endtask
 
     // PRBS read, PRBS write (clean, then with two bad bytes), status after
@@ -473,10 +554,12 @@ module tb;
         automatic int widths[3] = '{1, 4, 8};
         #200 rst_n = 1'b1;
         #1000 monitor_on = 1'b1;
-        #1000;
+        #2000;                          // the power-up IDELAY load (2.55 us)
+        delay_round(n);
+        n++;
         for (int s = 0; s < 2; s++)
             foreach (widths[w]) begin
-                round(n, widths[w], s[0], 12 + 9 * n, 64, 64);
+                round(n, widths[w], s[0], 3 + 9 * n, 64, 64);   // lines 12..57 bytes
                 n++;
             end
         // loopback for each width, 256 bytes for 8 lines; then the normal

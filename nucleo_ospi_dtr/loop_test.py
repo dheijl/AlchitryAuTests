@@ -34,6 +34,12 @@ generate the data, see the README, "PRBS"):
 PRBS reads, prints a map (. = clean, 1-9 = bad transfers, # = 10 or more)
 and sets y to the middle of the longest clean run. Only reads depend on y.
 
+--wcalibrate does the same for writes: it sweeps where the Au samples,
+s = data tap - CLK tap from -31 to 31 (IDELAYs on the Au's IO inputs and
+on its CLK input, 78 ps per tap, opcode 0xD0; larger s = earlier sample),
+with PRBS writes and sets the middle of the longest clean run. The results come back
+in status reads, so the reads must work: with both, --calibrate runs first.
+
 Usage:
   ./loop_test.py -n 100000 -i f100,l8,q1,y64      # 100000 transfers of 256 bytes
   ./loop_test.py -n 0 -i f90,l8,q1,k1,y64         # until Ctrl-C
@@ -42,13 +48,16 @@ Usage:
   ./loop_test.py -n 100000 --mode write -i f80,l8,q1,k1,y80
   ./loop_test.py --calibrate --cal-only -i f80,l8,q1,k1   # just find y
   ./loop_test.py --calibrate 5000 -n 1000000 --mode read -i f90,l8,q1,k1
+  ./loop_test.py --calibrate --wcalibrate --cal-only -i f70,l8,q1,k1,u1
+  ./loop_test.py --wcalibrate 2000 -n 100000 --mode write -i f70,l8,q1,k1,y77,u1
 
 Things to know:
   - Needs the Au design with the loop opcodes (opcode + 0x10, see
     src/ospi_peripheral.sv) and Nucleo_OSPI_DTR with r<n>; --mode
-    read/write and --calibrate need the PRBS opcodes and m<n>/c<n>.
-  - -i takes the same settings as serial_test.py (f, l, q, d, y, k, w; e has
-    no effect here). Without -i the Nucleo keeps its current settings.
+    read/write and --calibrate need the PRBS opcodes and m<n>/c<n>;
+    --wcalibrate (and i<n>, j<n> in -i) the input/CLK delay opcode and cw<n>.
+  - -i takes the same settings as serial_test.py (f, l, q, d, y, k, w, u,
+    i, j; e has no effect here). Without -i the Nucleo keeps its current settings.
   - --length must be even (2..256), as for the Nucleo's other DTR transfers.
   - Transfer i of a run gets the same data for the same --seed and
     --length, so a failing run can be repeated exactly.
@@ -95,11 +104,21 @@ def send(mcu, cmd, wait=0.3):
     return replies
 
 
-def calibrate(mcu, per_y):
-    """Run c<per_y> on the Nucleo, print the map and its verdict.
-    Returns the y it set, or None (no clean run, or stopped)."""
+# c<n>: delay block y1..y128; cw<n>: the Au's write sampling, skew
+# s = data tap - CLK tap, -31..31
+CAL_KINDS = {
+    "read":  {"cmd": "c",  "tag": "CAL",  "name": "y",   "lo": 1, "hi": 128},
+    "write": {"cmd": "cw", "tag": "CALW", "name": "s",   "lo": -31, "hi": 31},
+}
+
+
+def calibrate(mcu, per_y, kind="read"):
+    """Run c<per_y> (or cw<per_y>) on the Nucleo, print the map and its
+    verdict. Returns the y (tap) it set, or None (no clean run, or stopped)."""
+    ck = CAL_KINDS[kind]
+    tag, name = ck["tag"], ck["name"]
     mcu.reset_input_buffer()
-    mcu.write(f"c{per_y}\n".encode())
+    mcu.write(f"{ck['cmd']}{per_y}\n".encode())
     bad = {}
     result = None
     new_y = None
@@ -122,38 +141,38 @@ def calibrate(mcu, per_y):
                 sys.exit("\nno answer from the Nucleo during calibration")
             continue
         last_rx = time.monotonic()
-        if line.startswith("CALY "):
+        if line.startswith(("CALY ", "CALW ")) and line.split()[1].lstrip("-").isdigit():
             y, b, _ = (int(x) for x in line.split()[1:4])
             bad[y] = b
-            print(f"\rcalibrating: y{y}  ", end="", flush=True)
-        elif line == "CAL END":
+            print(f"\rcalibrating: {name}{y}  ", end="", flush=True)
+        elif line == f"{tag} END":
             break
-        elif line.startswith("CAL: clean"):
+        elif line.startswith(f"{tag}: clean"):
             result = line
-            m = re.search(r"set y(\d+)", line)
+            m = re.search(rf"set {name}(-?\d+)", line)
             new_y = int(m.group(1)) if m else None
-        elif line.startswith("CAL:"):
-            if result is None and not line.startswith("CAL: k"):
+        elif line.startswith(f"{tag}:"):
+            if result is None and not line.startswith((f"{tag}: k", f"{tag}: s-31")):
                 result = line
             else:
                 print("\rNucleo " + line + " " * 10)
         else:
             print("\rNucleo: " + line + " " * 10)
     print("\r" + " " * 30 + "\r", end="")
-    # the map, 32 y values per row
-    for start in range(1, 129, 32):
+    # the map, 32 values per row
+    for start in range(ck["lo"], ck["hi"] + 1, 32):
         row = ""
         for y in range(start, start + 32):
             b = bad.get(y)
             row += " " if b is None else "." if b == 0 else str(b) if b < 10 else "#"
-        print(f"  y{start:3d}..{start + 31:3d}  {row}")
-    print("Nucleo " + (result or "CAL: no result"))
+        print(f"  {name}{start:4d}..{min(start + 31, ck['hi']):3d}  {row}")
+    print("Nucleo " + (result or f"{tag}: no result"))
     # the settings lines that follow CAL END
     end = time.monotonic() + 0.5
     while time.monotonic() < end:
         mcu.timeout = max(0.0, end - time.monotonic())
         line = mcu.readline().decode(errors="replace").strip()
-        if line.startswith("Bus:"):
+        if line.startswith(("Bus:", "Au input delay")):
             print("Nucleo " + line)
     return new_y
 
@@ -180,8 +199,10 @@ def main():
                     help="loop: write + read back (default); read / write: PRBS, one direction only; loopprbs: loop with the PRBS data (no address phase)")
     ap.add_argument("--calibrate", metavar="N", type=int, nargs="?", const=1000,
                     help="first calibrate y with N PRBS reads per y (default 1000)")
+    ap.add_argument("--wcalibrate", metavar="N", type=int, nargs="?", const=1000,
+                    help="first calibrate the Au's write sampling with N PRBS writes per skew value (default 1000)")
     ap.add_argument("--cal-only", action="store_true",
-                    help="with --calibrate: stop after the calibration")
+                    help="with --calibrate / --wcalibrate: stop after the calibration")
     args = ap.parse_args()
 
     if args.count < 0:
@@ -192,8 +213,10 @@ def main():
         sys.exit("--seed must be 0..4294967295")
     if args.calibrate is not None and args.calibrate < 1:
         sys.exit("--calibrate must be 1 or more")
-    if args.cal_only and args.calibrate is None:
-        sys.exit("--cal-only needs --calibrate")
+    if args.wcalibrate is not None and args.wcalibrate < 1:
+        sys.exit("--wcalibrate must be 1 or more")
+    if args.cal_only and args.calibrate is None and args.wcalibrate is None:
+        sys.exit("--cal-only needs --calibrate or --wcalibrate")
     init_cmds = []
     if args.init:
         try:
@@ -231,12 +254,20 @@ def main():
         for l in clk[-1:] + bus[-1:]:
             print("Nucleo " + l)
 
+    # reads first: the write calibration reads its results back
+    cal_ok = True
     if args.calibrate is not None:
-        new_y = calibrate(mcu, args.calibrate)
-        if args.cal_only:
-            return 0 if new_y is not None else 1
-        if new_y is None:
-            sys.exit("calibration found no clean y; not testing")
+        if calibrate(mcu, args.calibrate) is None:
+            cal_ok = False
+            if not args.cal_only:
+                sys.exit("calibration found no clean y; not testing")
+    if args.wcalibrate is not None and cal_ok:
+        if calibrate(mcu, args.wcalibrate, "write") is None:
+            cal_ok = False
+            if not args.cal_only:
+                sys.exit("write calibration found no clean skew; not testing")
+    if args.cal_only:
+        return 0 if cal_ok else 1
 
     mcu.reset_input_buffer()
     mcu.write(f"r{args.count}\n".encode())

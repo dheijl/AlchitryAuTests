@@ -38,6 +38,7 @@
 //   0xC1    status read                    1-0-1D, data on IO1
 //   0xC4    status read                    1-0-4D
 //   0xC8    status read                    1-0-8D
+//   0xD0    set input or clock delay       1-1-0 (any data is ignored)
 //
 // These are made-up opcodes (only 0x0D is a flash DTR read), different from
 // the SDR ones so that an SDR controller gets no answer instead of garbage.
@@ -59,7 +60,19 @@
 // compares each byte with it; the data is also stored in the receive buffer
 // as by a loop write (a loop read returns what arrived), no echo, no DRQ.
 //
-// Status read: 20 bytes (then 0xFF), multi-byte values big-endian:
+// Set input delay: the address phase gives an IDELAY tap (78 ps each) for
+// the IO inputs or for CLK, i.e. where the Au samples write data and
+// instructions. Delaying the data samples earlier in each transfer,
+// delaying CLK samples later (and sends read data later):
+//    bits 12..8   tap, 0..31
+//    bits 23..16  which IO lines (bit n = IOn), 0 = all
+//    bit 24       1: the tap is for CLK (bits 23..16 are ignored)
+// (Bit 0 can't be used: the OCTOSPI clears it in octal DTR.) The taps are
+// loaded once NCS is high again, so the transaction itself is sampled with
+// the old ones. At power-up the lines get IN_DELAY, CLK gets CLK_DELAY.
+// Status bytes 20..27 show what each line has, byte 28 the CLK tap.
+//
+// Status read: 29 bytes (then 0xFF), multi-byte values big-endian:
 //    0..3   seed of the last PRBS read or write, as received
 //    4..5   bytes checked by the last PRBS write
 //    6..7   bad bytes in it
@@ -68,6 +81,8 @@
 //   11      0x5A (to recognise a status read)
 //   12..15  PRBS writes since power-up (wraps)
 //   16..19  of these, writes with a bad byte (wraps)
+//   20..27  IDELAY tap of IO0..IO7 (as the IDELAYs report it)
+//   28      IDELAY tap of CLK
 // The check is pipelined, so the last byte of a PRBS write is counted at
 // the first CLK edge of the next transaction and the two counters include
 // that write from its second edge on (NCS high has no clock edge to do it
@@ -93,12 +108,16 @@
 // clock.
 //
 // Clocking. CLK comes in on a clock-capable pin and drives:
+// It first passes an IDELAY (sck_dly, VAR_LOAD like the data inputs, tap
+// CLK_DELAY at power-up, then opcode 0xD0 with bit 24), then drives:
 //  - BUFIO (sck_io): the DDR registers in the I/O cells.
 //    * IDELAY + IDDR (SAME_EDGE): samples IO on both edges. CLK reaches the
 //      IDDRs through BUFIO about 2.3 ns later than the data, and the Nucleo
 //      (with DHQC) changes the data only a quarter period after each edge,
-//      so the data is delayed a little to keep the hold time (IN_DELAY,
-//      alchitry.xdc). The IDELAYs need the IDELAYCTRL in alchitry_top. At rising edge c_n, Q1
+//      so the data is delayed a little to keep the hold time (IN_DELAY at
+//      power-up, then opcode 0xD0; alchitry.xdc). The IDELAYs are in
+//      VAR_LOAD mode, loaded from the clk domain while NCS is high, and
+//      need the IDELAYCTRL in alchitry_top. At rising edge c_n, Q1
 //      takes the sample of c_n and Q2 that of the falling edge before it.
 //    * ODDR (SAME_EDGE, clock inverted): at falling edge f_n it takes two
 //      values, sends the first from f_n and the second from the next rising
@@ -134,7 +153,8 @@
 
 module ospi_peripheral #(
     parameter int DUMMY = 8,            // dummy cycles before read data, 2..15
-    parameter int IN_DELAY = 0          // IDELAY taps on the IO inputs, 0..31 (78 ps each)
+    parameter int IN_DELAY = 0,         // IDELAY taps on the IO inputs at power-up, 0..31 (78 ps each)
+    parameter int CLK_DELAY = 0         // IDELAY taps on CLK at power-up, 0..31
 ) (
     input  wire        clk,             // system clock (buffer access)
     // OCTOSPI pins
@@ -163,6 +183,8 @@ module ospi_peripheral #(
         $error("DUMMY must be 2..15");
     if (IN_DELAY < 0 || IN_DELAY > 31)
         $error("IN_DELAY must be 0..31");
+    if (CLK_DELAY < 0 || CLK_DELAY > 31)
+        $error("CLK_DELAY must be 0..31");
 
     localparam logic [7:0] OP_WRITE_1 = 8'h0E;
     localparam logic [7:0] OP_READ_1  = 8'h0D;
@@ -180,10 +202,11 @@ module ospi_peripheral #(
     localparam logic [7:0] OP_ST_1    = 8'hC1;  // status read
     localparam logic [7:0] OP_ST_4    = 8'hC4;
     localparam logic [7:0] OP_ST_8    = 8'hC8;
+    localparam logic [7:0] OP_DLY     = 8'hD0;  // set input delay
 
     localparam logic [31:0] LFSR_TAPS = 32'h80200003;
     localparam logic [31:0] SEED0     = 32'hFFFFFFFF;  // used for seed 0
-    localparam int          NSTAT     = 20;            // status bytes
+    localparam int          NSTAT     = 29;            // status bytes
 
     // 8 LFSR steps (one byte)
     function automatic logic [31:0] lfsr_step8(input logic [31:0] s);
@@ -238,13 +261,71 @@ module ospi_peripheral #(
     assign ncs_end  = ncs && ncs_hi;
     assign ncs_idle = ncs_hi;
 
+    // ------------------------------------------------- input delay loading
+    // dly_tap / dly_mask are set at f_39 of a 0xD0 transaction (SCK domain)
+    // and dly_req toggles. The toggle is synchronised to clk; once NCS is
+    // high (CLK stopped, so dly_tap and dly_mask are stable) the IDELAYs of
+    // the lines in dly_mask (or CLK, with dly_clk) load dly_tap. At
+    // power-up the lines load IN_DELAY, CLK CLK_DELAY (VAR_LOAD ignores
+    // IDELAY_VALUE).
+    logic [4:0] dly_tap  = 5'(IN_DELAY);    // SCK domain
+    logic [7:0] dly_mask = '1;
+    logic       dly_clk  = 1'b0;
+    logic       dly_req  = 1'b0;
+
+    (* ASYNC_REG = "TRUE" *) logic [1:0] dly_req_sync = '0;
+    logic       dly_ack  = 1'b0;            // the last dly_req handled
+    logic [8:0] dly_init = '0;              // power-up load at 255 (2.55 us, after GSR)
+    logic [7:0] dly_ld   = '0;              // load these lines' IDELAYs
+    logic [4:0] dly_cin  = 5'(IN_DELAY);
+    logic [4:0] dly_cout [8];               // tap per line, from the IDELAYs
+    logic       ckd_ld   = 1'b0;            // load the CLK IDELAY
+    logic [4:0] ckd_cin  = 5'(CLK_DELAY);
+    logic [4:0] ckd_cout;
+
+    always_ff @(posedge clk) begin
+        dly_req_sync <= {dly_req_sync[0], dly_req};
+        dly_ld       <= '0;
+        ckd_ld       <= 1'b0;
+        if (!dly_init[8])
+            dly_init <= dly_init + 9'd1;
+        if (dly_init == 9'd255) begin
+            dly_ld   <= '1;
+            dly_cin  <= 5'(IN_DELAY);
+            ckd_ld   <= 1'b1;
+            ckd_cin  <= 5'(CLK_DELAY);
+        end else if (dly_req_sync[1] != dly_ack && ncs_hi) begin
+            dly_ack  <= dly_req_sync[1];
+            if (dly_clk) begin
+                ckd_ld  <= 1'b1;
+                ckd_cin <= dly_tap;
+            end else begin
+                dly_ld  <= dly_mask;
+                dly_cin <= dly_tap;
+            end
+        end
+    end
+
     // --------------------------------------------------------------- clocks
     logic sck_io, sck_fab;
 
-    BUFIO sck_bufio (.I(sck), .O(sck_io));
+    logic sck_dly;
+
+    IDELAYE2 #(
+        .IDELAY_TYPE("VAR_LOAD"), .IDELAY_VALUE(CLK_DELAY), .DELAY_SRC("IDATAIN"),
+        .REFCLK_FREQUENCY(200.0), .HIGH_PERFORMANCE_MODE("TRUE"),
+        .SIGNAL_PATTERN("CLOCK"), .CINVCTRL_SEL("FALSE"), .PIPE_SEL("FALSE")
+    ) sck_idelay (
+        .IDATAIN(sck), .DATAOUT(sck_dly), .DATAIN(1'b0),
+        .C(clk), .CE(1'b0), .INC(1'b0), .LD(ckd_ld), .LDPIPEEN(1'b0),
+        .REGRST(1'b0), .CINVCTRL(1'b0), .CNTVALUEIN(ckd_cin),
+        .CNTVALUEOUT(ckd_cout)
+    );
+
+    BUFIO sck_bufio (.I(sck_dly), .O(sck_io));
 
     BUFR #(.BUFR_DIVIDE("BYPASS")) sck_bufr (
-        .I(sck), .O(sck_fab), .CE(1'b1), .CLR(1'b0)
+        .I(sck_dly), .O(sck_fab), .CE(1'b1), .CLR(1'b0)
     );
 
     // ------------------------------------------------- I/O cell registers
@@ -266,13 +347,14 @@ module ospi_peripheral #(
         IOBUF io_buf (.I(io_out[i]), .T(t_q[i]), .O(io_in[i]), .IO(io[i]));
 
         IDELAYE2 #(
-            .IDELAY_TYPE("FIXED"), .IDELAY_VALUE(IN_DELAY), .DELAY_SRC("IDATAIN"),
+            .IDELAY_TYPE("VAR_LOAD"), .IDELAY_VALUE(IN_DELAY), .DELAY_SRC("IDATAIN"),
             .REFCLK_FREQUENCY(200.0), .HIGH_PERFORMANCE_MODE("TRUE"),
             .SIGNAL_PATTERN("DATA"), .CINVCTRL_SEL("FALSE"), .PIPE_SEL("FALSE")
         ) in_dly (
             .IDATAIN(io_in[i]), .DATAOUT(io_dly[i]), .DATAIN(1'b0),
-            .C(1'b0), .CE(1'b0), .INC(1'b0), .LD(1'b0), .LDPIPEEN(1'b0),
-            .REGRST(1'b0), .CINVCTRL(1'b0), .CNTVALUEIN(5'd0), .CNTVALUEOUT()
+            .C(clk), .CE(1'b0), .INC(1'b0), .LD(dly_ld[i]), .LDPIPEEN(1'b0),
+            .REGRST(1'b0), .CINVCTRL(1'b0), .CNTVALUEIN(dly_cin),
+            .CNTVALUEOUT(dly_cout[i])
         );
 
         IDDR #(
@@ -360,6 +442,7 @@ module ospi_peripheral #(
     logic [8:0] rd_addr = '0;       // read: the next byte to load
     src_t       src     = S_TX;     // read: where the data comes from
     logic       addr_rd = 1'b0;     // address phase: a read follows (else a write)
+    logic       addr_dly = 1'b0;    // address phase: set input delay, no data
     logic [4:0] acnt    = '0;       // address bits received - 1
     logic [30:0] ashift = '0;       // address bits so far
 
@@ -407,6 +490,9 @@ module ospi_peripheral #(
         stat[11]                                 = 8'h5A;
         {stat[12], stat[13], stat[14], stat[15]} = pw_xfers;
         {stat[16], stat[17], stat[18], stat[19]} = pw_badx;
+        for (int i = 0; i < 8; i++)
+            stat[20 + i] = {3'b0, dly_cout[i]};
+        stat[28] = {3'b0, ckd_cout};
     end
 
     // read: the next byte(s) from the transmit buffer, 0xFF after tx_len,
@@ -512,6 +598,7 @@ module ospi_peripheral #(
                         phase <= SKIP;
                         src   <= S_TX;
                         pchk  <= 1'b0;
+                        addr_dly <= 1'b0;
                         case (op)
                             OP_WRITE_1: begin phase <= WR;        width <= W1; last_wr <= 1'b1; end
                             OP_WRITE_4: begin phase <= WR;        width <= W4; last_wr <= 1'b1; end
@@ -536,6 +623,7 @@ module ospi_peripheral #(
                             OP_ST_1: begin phase <= DUMMY_CYC; width <= W1; src <= S_STAT; end
                             OP_ST_4: begin phase <= DUMMY_CYC; width <= W4; src <= S_STAT; end
                             OP_ST_8: begin phase <= DUMMY_CYC; width <= W8; src <= S_STAT; end
+                            OP_DLY:  begin phase <= ADDR; addr_dly <= 1'b1; end
                             default: ;
                         endcase
                     end
@@ -546,13 +634,22 @@ module ospi_peripheral #(
                     if (acnt == 5'd31) begin
                         // f_39: the seed is complete. dcnt, wfirst and sl
                         // still have the values INSTR gave them.
-                        last_seed <= seed;
-                        lfsr      <= seed == '0 ? SEED0 : seed;
-                        phase     <= addr_rd ? DUMMY_CYC : WR;
+                        if (addr_dly) begin
+                            // set input delay: loaded once NCS is high
+                            phase    <= SKIP;
+                            dly_tap  <= seed[12:8];
+                            dly_mask <= seed[23:16] == '0 ? 8'hff : seed[23:16];
+                            dly_clk  <= seed[24];
+                            dly_req  <= ~dly_req;
+                        end else begin
+                            last_seed <= seed;
+                            lfsr      <= seed == '0 ? SEED0 : seed;
+                            phase     <= addr_rd ? DUMMY_CYC : WR;
+                        end
                         // a PRBS write starts: new statistics (here and
                         // not at the decode, where the last opcode bit
                         // arrives only half a period before)
-                        if (!addr_rd) begin
+                        if (!addr_rd && !addr_dly) begin
                             pw_pend  <= 1'b1;
                             pw_cnt   <= '0;
                             pw_bad   <= '0;

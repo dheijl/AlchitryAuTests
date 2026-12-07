@@ -35,9 +35,14 @@ module alchitry_top (
     // RM0468 recommends at least 6 with DQS.
     localparam int DUMMY = 8;
 
-    // IDELAY taps (78 ps each, plus a fixed part) on the OCTOSPI inputs, to
-    // center the write data on the Au's sampling point; see timing.sh.
-    localparam int IN_DELAY = 5;
+    // Power-up IDELAY taps (78 ps each, plus a fixed part of ~0.7 ns) on the
+    // OCTOSPI IO inputs and on CLK; what counts is the difference. The
+    // Nucleo changes both at run time (opcode 0xD0, its cw<n> calibration).
+    // CLK's IDELAY adds its fixed part to the clock, so IN_DELAY 14 with
+    // CLK_DELAY 0 is about what IN_DELAY 5 without a CLK IDELAY was (the
+    // timing model's centre; on the hardware writes want a later sample).
+    localparam int IN_DELAY  = 12;
+    localparam int CLK_DELAY = 0;
 
     typedef enum logic [1:0] {
         IDLE,           // collecting serial input into the transmit buffer
@@ -112,7 +117,7 @@ module alchitry_top (
 
     IDELAYCTRL idelayctrl (.REFCLK(clk200), .RST(!mmcm_locked), .RDY());
 
-    ospi_peripheral #(.DUMMY(DUMMY), .IN_DELAY(IN_DELAY)) ospi (
+    ospi_peripheral #(.DUMMY(DUMMY), .IN_DELAY(IN_DELAY), .CLK_DELAY(CLK_DELAY)) ospi (
         .clk(clk),
         .sck(sck), .ncs(ncs), .io(io), .dqs(dqs),
         .tx_we(tx_we), .tx_waddr(tx_len), .tx_wdata(rx_data), .tx_len(tx_len),
