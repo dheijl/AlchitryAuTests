@@ -1000,6 +1000,27 @@ Set: CLK tap 17, data taps 0 2 17 6 8 9 21 7
   (`--calibrate 10000 --wcalibrate 10000`) finds a working 80 MHz setup
   on its own, with more margin than the hand-tuned one.
 
+#### 85 and 90 MHz (2026-12-07)
+
+The same calibration (`--calibrate 10000 --wcalibrate 10000`), same wiring:
+
+| CLK    | reads: clean `y`                 | writes: IO0 / IO1 window | other lines | all lines together |
+| ------ | -------------------------------- | ------------------------ | ----------- | ------------------ |
+| 80 MHz | `y65..y88` (24)                  | 9 / 14 steps             | 19..56      | 6 steps            |
+| 85 MHz | `y64..y70` (7), errors ~1e-4 on both sides and a single one at `y71` | 6 / 8 steps | 14..52 | 2 steps |
+| 90 MHz | `y66` only, ~1e-4..1e-3 around it | 3 / 5 steps             | 8..47       | none               |
+
+- Writes shrink as expected (about 9 steps per 0.69 ns shorter
+  transfer), and the per-line deskew still finds a setting at 90 MHz, but
+  with IO0 only 1 step from either edge.
+- **Reads become the limit above 80 MHz.** The DQS window falls from 24
+  `y` values to 7 and then 1, and the errors around it are spread out at
+  1e-4 rather than a sharp edge. Reads can't be deskewed per line: the
+  Nucleo's delay block only delays DQS for all lines, and the Au (Artix-7,
+  HR banks only) has no ODELAY to pre-skew its outputs.
+- So **80 MHz is the limit of this wiring** in both directions; 85 MHz
+  might work at around 1e-5 errors per transfer, 90 MHz not.
+
 #### Would a proper board need the per-line taps?
 
 Probably not; one calibrated CLK tap for all lines should do.
