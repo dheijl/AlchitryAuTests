@@ -145,19 +145,26 @@ module tb;
         return s;
     endfunction
 
-    // instruction: 8 SDR cycles on IO0. Returns at the falling edge f_7,
-    // with IO0 released (read) or still driven (write: the caller continues).
-    task automatic send_op(input u8 op);
+    // instruction: 8 SDR cycles on IO0, then with has_addr a 32-bit address
+    // (the PRBS seed), SDR on IO0 too. Returns at the last falling edge
+    // (f_7 or f_39), with IO0 still driven (the caller continues or
+    // releases it).
+    task automatic send_op(input u8 op, input bit has_addr = 1'b0,
+                           input logic [31:0] addr = '0);
+        bit b[$];
+        for (int k = 7; k >= 0; k--) b.push_back(op[k]);
+        if (has_addr)
+            for (int k = 31; k >= 0; k--) b.push_back(addr[k]);
         m_ncs = 1'b0;
         m_oe  = 8'h01;
-        m_out = {7'h7f, op[7]};
+        m_out = {7'h7f, b[0]};
         #(T / 2);
-        for (int c = 0; c < 8; c++) begin
+        foreach (b[c]) begin
             m_clk = 1'b1;
             #(T / 2);
             m_clk = 1'b0;
-            if (c < 7) begin
-                m_out[0] = op[6 - c];
+            if (c < b.size() - 1) begin
+                m_out[0] = b[c + 1];
                 #(T / 2);
             end
         end
@@ -173,13 +180,15 @@ module tb;
     // DTR write: each transfer goes out a quarter cycle after the CLK edge
     // before the one it is sampled on (DHQC). One extra cycle at the end
     // (Nucleo_OSPI_DTR adds 2 bytes on 8 lines, 1 byte otherwise).
-    task automatic ospi_write(input int width, input bytes_t data);
+    // op 0: the (loop) write opcode for the width; has_addr: send a seed
+    task automatic ospi_write(input int width, input bytes_t data, input u8 op = 8'h00,
+                              input bit has_addr = 1'b0, input logic [31:0] addr = '0);
         bytes_t s;
         u8      oe = width == 8 ? 8'hff : width == 4 ? 8'h0f : 8'h01;
         data.push_back(8'hff);
         if (width == 8) data.push_back(8'hff);
         s = to_slices(data, width);
-        send_op(write_op(width));
+        send_op(op != 8'h00 ? op : write_op(width), has_addr, addr);
         #(T / 4);
         m_oe  = oe;
         m_out = s[0];
@@ -199,12 +208,13 @@ module tb;
     // after the edge the Au sends it on, i.e. on the next edge; with DQS a
     // quarter cycle after each DQS edge.
     task automatic ospi_read(input int width, input int n, input bit use_dqs,
-                             output bytes_t data);
+                             output bytes_t data, input u8 op = 8'h00,
+                             input bit has_addr = 1'b0, input logic [31:0] addr = '0);
         int nt = n * tpb(width);        // transfers
         u8  smp[$];
         u8  cur = '0;
         data = {};
-        send_op(read_op(width));
+        send_op(op != 8'h00 ? op : read_op(width), has_addr, addr);
         m_oe = 8'h00;                   // released at the last falling edge
         // DQS sampler; DQS stays low until the first data transfer
         if (use_dqs)
@@ -368,6 +378,96 @@ module tb;
         end
     endtask
 
+    // ---------------------------------------------------------------- PRBS
+    // Reference LFSR, written out bit by bit (see ospi_peripheral.sv):
+    // byte = low byte of the state, then 8 Galois steps, taps 0x80200003;
+    // seed 0 means 0xFFFFFFFF.
+    function automatic bytes_t prbs(logic [31:0] seed, int n);
+        bytes_t p;
+        logic [31:0] s = seed == 0 ? 32'hFFFFFFFF : seed;
+        for (int k = 0; k < n; k++) begin
+            p.push_back(s[7:0]);
+            repeat (8) begin
+                if (s[0]) s = (s >> 1) ^ 32'h80200003;
+                else      s = s >> 1;
+            end
+        end
+        return p;
+    endfunction
+
+    function automatic u8 pw_op(int width);
+        return width == 8 ? 8'hA8 : width == 4 ? 8'hA4 : 8'hA1;
+    endfunction
+    function automatic u8 pr_op(int width);
+        return width == 8 ? 8'hB8 : width == 4 ? 8'hB4 : 8'hB1;
+    endfunction
+    function automatic u8 st_op(int width);
+        return width == 8 ? 8'hC8 : width == 4 ? 8'hC4 : 8'hC1;
+    endfunction
+
+    function automatic int be(bytes_t b, int off, int len);
+        int v = 0;
+        for (int k = 0; k < len; k++) v = (v << 8) | b[off + k];
+        return v;
+    endfunction
+
+    int exp_xfers = 0;                  // PRBS writes so far
+    int exp_badx  = 0;                  // of these with a bad byte
+
+    task automatic check_status(int width, bit use_dqs, logic [31:0] seed,
+                                int cnt, int bad, int first, int bits);
+        bytes_t st, want;
+        ospi_read(width, 22, use_dqs, st, st_op(width));
+        want = '{seed[31:24], seed[23:16], seed[15:8], seed[7:0],
+                 u8'(cnt >> 8), u8'(cnt), u8'(bad >> 8), u8'(bad),
+                 u8'(first >> 8), u8'(first), u8'(bits), 8'h5A,
+                 u8'(exp_xfers >> 24), u8'(exp_xfers >> 16), u8'(exp_xfers >> 8), u8'(exp_xfers),
+                 u8'(exp_badx >> 24), u8'(exp_badx >> 16), u8'(exp_badx >> 8), u8'(exp_badx),
+                 8'hff, 8'hff};
+        compare("status", st, want);
+    endtask
+
+    // PRBS read, PRBS write (clean, then with two bad bytes), status after
+    // each write, loop read of what the bad write stored; no serial output,
+    // no DRQ
+    task automatic prbs_round(int i, int width, bit use_dqs, int n, logic [31:0] seed);
+        bytes_t ref_data = prbs(seed, n);
+        bytes_t rdata, wdata;
+
+        $display("%0t: round %0d: PRBS, %0d line(s), DQS %0d, %0d bytes, seed %h",
+                 $time, i, width, use_dqs, n, seed);
+        rxq.delete();
+        ospi_read(width, n, use_dqs, rdata, pr_op(width), 1'b1, seed);
+        compare("PRBS READ", rdata, ref_data);
+        #1000;
+        ospi_write(width, ref_data, pw_op(width), 1'b1, seed);
+        exp_xfers++;
+        #1000;
+        check_status(width, use_dqs, seed, n, 0, 16'hffff, 0);
+        // two bad bytes: bit 3 of byte 5, bit 0 of byte 9
+        wdata = ref_data;
+        wdata[5] ^= 8'h08;
+        wdata[9] ^= 8'h01;
+        #1000;
+        ospi_write(width, wdata, pw_op(width), 1'b1, seed);
+        exp_xfers++;
+        exp_badx++;
+        #1000;
+        check_status(width, use_dqs, seed, n, 2, 5, 8'h09);
+        #1000;
+        ospi_read(width, n, use_dqs, rdata, read_op(width) + 8'h10);
+        compare("loop READ after PRBS write", rdata, wdata);
+        #(20 * BIT_NS);
+        if (rxq.size() != 0) begin
+            $error("PRBS: %0d bytes on the serial port", rxq.size());
+            errors++;
+        end
+        if (drq) begin
+            $error("PRBS: DRQ raised");
+            errors++;
+        end
+    endtask
+
     initial begin
         automatic int n = 0;
         automatic int widths[3] = '{1, 4, 8};
@@ -383,6 +483,31 @@ module tb;
         // path must still work
         foreach (widths[w]) begin
             loop_round(n, widths[w], 1'b1, widths[w] == 8 ? 256 : 64);
+            n++;
+        end
+        // PRBS for each width with and without DQS, 8 lines also 196 bytes
+        // and seed 0
+        for (int s = 0; s < 2; s++)
+            foreach (widths[w]) begin
+                prbs_round(n, widths[w], s[0], widths[w] == 1 ? 24 : 64, 32'h1234_5678 + n * 32'h9E37_79B9);
+                n++;
+            end
+        prbs_round(n, 8, 1'b1, 196, 32'h0);
+        n++;
+        // seeds whose PRBS writes failed on hardware (2026-12-07, f80 l8):
+        // clean PRBS writes, the status must show no bad byte
+        begin
+            automatic logic [31:0] hw_seeds[] = '{
+                32'hd1c0791c, 32'hee467f54, 32'h58d086a4, 32'hb9e1f7c0, 32'h8c067e4c,
+                32'h237d0c24, 32'h3bcbdc88, 32'h9b85d4c0, 32'h2fe9615a, 32'h12fd25dc};
+            $display("%0t: round %0d: PRBS writes with %0d hardware seeds", $time, n, hw_seeds.size());
+            foreach (hw_seeds[k]) begin
+                ospi_write(8, prbs(hw_seeds[k], 8), pw_op(8), 1'b1, hw_seeds[k]);
+                exp_xfers++;
+                #500;
+                check_status(8, 1'b1, hw_seeds[k], 8, 0, 16'hffff, 0);
+                #500;
+            end
             n++;
         end
         round(n, 8, 1'b1, 64, 196, 256);

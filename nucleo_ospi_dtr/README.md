@@ -53,8 +53,9 @@ PF7), plus DQS:
 
 ## Transaction format
 
-Clock mode 0, no address phase. The instruction is 8 SDR cycles on IO0, MSB
-first; the opcode gives the data width. The data phase is DTR. The opcodes
+Clock mode 0. The instruction is 8 SDR cycles on IO0, MSB first; the opcode
+gives the data width. Only the PRBS opcodes have an address phase (the
+seed: 32 SDR cycles on IO0, MSB first). The data phase is DTR. The opcodes
 are made up (only 0x0D is a flash DTR read) and differ from the SDR ones, so
 the SDR firmware gets no answer from this design instead of garbage:
 
@@ -64,6 +65,9 @@ the SDR firmware gets no answer from this design instead of garbage:
 | write (Nucleo -> Au) | `0x0E` | `0x3E`  | `0x8E`  | 0            | up to 256 bytes kept, + padding |
 | loop read            | `0x1D` | `0x7D`  | `0x9D`  | 8            | what the last write stored      |
 | loop write           | `0x1E` | `0x4E`  | `0x9E`  | 0            | as write, but no echo, no DRQ   |
+| PRBS write (+ seed)  | `0xA1` | `0xA4`  | `0xA8`  | 0            | checked by the Au, also stored  |
+| PRBS read (+ seed)   | `0xB1` | `0xB4`  | `0xB8`  | 8            | PRBS from the seed, any length  |
+| status read          | `0xC1` | `0xC4`  | `0xC8`  | 8            | 20 status bytes, then 0xFF      |
 
 - Per CLK cycle: 8 lines carry 2 bytes, 4 lines 1 byte (high nibble on the
   rising edge), 1 line 2 bits (write on IO0, read on IO1).
@@ -80,8 +84,49 @@ the SDR firmware gets no answer from this design instead of garbage:
 - **Loopback** (opcode + 0x10, for `loop_test.py`): a loop write stores
   its data in the receive buffer like a write, but the Au doesn't echo it
   to the serial port or raise DRQ. A loop read returns the receive buffer
-  from address 0 (no 0xFF filler). Any write (loop or not) overwrites what
-  a loop read returns.
+  from address 0 (no 0xFF filler). Any write (loop, PRBS or normal)
+  overwrites what a loop read returns.
+- **PRBS** (one direction at a time, e.g. for calibrating `y`): the seed
+  comes in the address phase (1-1-xD), so every transfer stands on its own.
+  Data: a 32-bit Galois LFSR, taps 32,22,2,1 (mask `0x80200003`), seed 0
+  means `0xFFFFFFFF`; each byte is the low byte of the state, then the state
+  advances 8 steps:
+
+  ```c
+  uint8_t prbs_byte(uint32_t *s) {
+      uint8_t b = *s;
+      for (int i = 0; i < 8; i++)
+          *s = (*s >> 1) ^ (*s & 1 ? 0x80200003u : 0);
+      return b;
+  }
+  ```
+
+  **Seeds must be even on 8 lines:** in octal DTR the OCTOSPI clears
+  address bit 0 (RM0468 25.4.8: the start address must be even; on the
+  hardware also with DQS on), so an odd seed arrives as seed - 1. The
+  Nucleo only sends even seeds. Found on the first hardware run: exactly
+  the odd seeds failed, as SEED errors, in both directions.
+
+  A PRBS read sends that sequence, so only reads can go wrong. A PRBS
+  write is compared byte by byte in the Au, so only writes can go wrong; the
+  result is in the status bytes (no echo, no DRQ; the data is also stored,
+  so a loop read shows what arrived).
+- **Status read** (no address phase), 20 bytes, big-endian:
+
+  | Bytes  | Meaning                                                   |
+  | ------ | --------------------------------------------------------- |
+  | 0..3   | seed of the last PRBS read or write, as the Au received it |
+  | 4..5   | bytes checked by the last PRBS write                      |
+  | 6..7   | bad bytes in it                                           |
+  | 8..9   | index of the first bad byte (`0xFFFF`: none)              |
+  | 10     | OR of (received XOR expected): the bad bits               |
+  | 11     | `0x5A` (marks a status read)                              |
+  | 12..15 | PRBS writes since power-up (wraps)                        |
+  | 16..19 | of these, writes with a bad byte (wraps)                  |
+
+  A wrong seed (bytes 0..3) makes nearly every byte bad, which tells a
+  corrupted address phase from data errors. The counters are never
+  cleared; use differences.
 
 ## Design
 
@@ -120,11 +165,13 @@ Only `src/ospi_peripheral.sv` differs from `../nucleo_ospi` in substance;
 | `./flash.sh [-r]`                          | load the .bin with the Alchitry loader (`-r`: RAM only)                                     |
 | `./sim.sh`                                 | xsim testbench `sim/tb_top.sv`                                                              |
 | `./serial_test.py -n 100 -i f50,l8,q0,y40` | round trip with READ and WRITE checks; `-i` sets up the Nucleo first                        |
-| `./loop_test.py -n 100000 -i f100,l8,q1,y64` | loopback test run by the Nucleo at bus speed; only errors come back                       |
+| `./loop_test.py -n 100000 -i f100,l8,q1,y64` | loopback test run by the Nucleo without the serial ports (at bus speed only with `u1`); only errors come back                       |
+| `./loop_test.py --mode write -i f60,l8,q1,k1,y79,u1` | PRBS test of one direction (`--mode read` / `write`); `--calibrate [N]` finds `y` first |
 
 `serial_test.py -i` takes the Nucleo_OSPI_DTR settings: `f<MHz>`, `l<n>`,
 `q<n>` (DQS), `y<n>` and `k<n>` (delay block unit and tap), `d<n>`,
-`w<n>` (warmup read length, see below); the positional form is `f,l` (`-i 50,8`). There is no `s<n>`: DTR needs the
+`w<n>` (warmup read length, see below), `e<n>` (write data) and `u<n>` (`u1`: 32-bit
+FIFO access, CLK runs continuously); the positional form is `f,l` (`-i 50,8`). There is no `s<n>`: DTR needs the
 sample shift off.
 
 Each test line starts with its 6-digit number, so `--start <n>` (number
@@ -165,6 +212,24 @@ from the PC through the Au's serial port.
   read again, in hex.
 - `--max-errors` (default 100) stops a run that fails everywhere; Ctrl-C
   stops it and still prints the summary.
+- `--mode read` / `--mode write` test one direction only, with the PRBS
+  opcodes (see "PRBS" above; the seed of each transfer goes in the address
+  phase). `read`: errors are `READ`, or `SEED` when the Au's status shows
+  it got another seed. `write`: the Au checks and the Nucleo reads its
+  status after each transfer; errors are `WRITE`, `SEED`, or `STATUS` (no
+  two status reads agreed).
+- `--calibrate [N]` first sweeps `y1`..`y128` at the current `k` with N
+  PRBS reads per `y` (default 1000) and sets `y` to the middle of the
+  longest clean run; it prints a map (`.` clean, `1`-`9` bad transfers,
+  `#` 10 or more). `--cal-only` stops after that. Writes don't depend on
+  `y`, so this is a pure read calibration.
+- `--mode loopprbs`: the loopback test (loop write + loop read, no address
+  phase) with the bytes the PRBS tests use for each transfer; tells a data
+  pattern problem from one of the PRBS framing.
+- Add `u1` to `-i` to keep CLK running continuously (32-bit FIFO accesses
+  in the Nucleo); without it (`u0`) the HAL's byte-by-byte access stalls
+  CLK between data cycles and the test doesn't run at bus speed (see "PRBS
+  tests and a continuously running clock").
 
 The testbench runs the serial_test.py sequence for 1, 4 and 8 lines, without
 and with DQS:
@@ -175,10 +240,19 @@ and with DQS:
   with DQS a quarter cycle after each DQS edge,
 - a loopback round per width (loop write, two loop reads, nothing on the
   serial port, no DRQ), 256 bytes for 8 lines,
+- a PRBS round per width without and with DQS, plus one of 196 bytes with
+  seed 0: PRBS read against a reference LFSR in the testbench, a clean PRBS
+  write and one with two bad bytes, each followed by a status read (seed,
+  counts, first bad byte, bad bits, counters), and a loop read of what the
+  bad write stored; nothing on the serial port, no DRQ,
+- PRBS writes with 10 seeds that failed on hardware (2026-12-07; there it
+  was the stalled clock, not the logic),
 - a 196-byte read and 256-byte write round fills the echo FIFO, and a last
   round puts NCS glitches in a read and a write.
 
-All 11 rounds pass (with the unisims IDDR/ODDR/IDELAY models).
+All 19 rounds pass (with the unisims IDDR/ODDR/IDELAY models). The
+controller model doesn't clear address bit 0 as the real OCTOSPI does in
+octal DTR, and its CLK never stalls.
 
 ## Timing (from `timing.sh`)
 
@@ -188,12 +262,16 @@ by CLK, worst slack in ns:
 
 | CLK     | write setup | write hold | sck internal |
 | ------- | ----------- | ---------- | ------------ |
-| 50 MHz  | 3.02        | 3.03       | 6.00         |
-| 75 MHz  | 1.35        | 1.36       | 2.66         |
-| 100 MHz | 0.52        | 0.53       | 1.00         |
-| 110 MHz | 0.29        | 0.30       | 0.54         |
-| 125 MHz | 0.02        | 0.03       | -0.01        |
-| 140 MHz | -0.20       | -0.18      | -0.43        |
+| 50 MHz  | 3.02        | 3.03       | 6.12         |
+| 75 MHz  | 1.35        | 1.36       | 2.78         |
+| 100 MHz | 0.52        | 0.53       | 1.12         |
+| 110 MHz | 0.29        | 0.30       | 0.66         |
+| 125 MHz | 0.02        | 0.03       | 0.12         |
+| 140 MHz | -0.20       | -0.18      | -0.31        |
+
+(With the PRBS opcodes. The PRBS write check is pipelined: the IDDR data
+arrives half a period before the falling edge that processes it, and a
+compare plus counter in that half period cost 1.2 ns of slack.)
 
 Reads (Au -> Nucleo) can't be checked like that. Each transfer is on the
 pins for only half a period, and the Au's clock-to-out time (CLK pin to data
@@ -608,11 +686,72 @@ errors were probably mostly reads too.
 - They depend on the data: transfers 12082, 12500 and 14362 and 36152
   failed the same way at 90 and at 100 MHz.
 
-Not pursued further: on this jumper wire setup **80 MHz is the realistic
-limit**. 90 MHz may or may not work, depending on the wiring, the board and
-the temperature.
+At the time this looked like the end: **80 MHz the realistic limit**, 90 MHz
+depending on the wiring. The next section shows these runs had CLK stalling
+between data cycles, which hides the write limit.
+
+### PRBS tests and a continuously running clock (2026-12-07)
+
+The PRBS opcodes (see "PRBS" above) test one direction at a time, which
+the loopback test can't. They found two things.
+
+**1. Address bit 0 is cleared in octal DTR.** On the first run exactly the
+odd seeds failed, in both directions, as SEED errors: the Au got seed - 1.
+RM0468 25.4.8 says the start address must be even in octal DTR (it says
+"with DQS disabled"; here it happened with DQS on too). The Nucleo now only
+sends even seeds.
+
+**2. HAL_OSPI_Transmit / HAL_OSPI_Receive stall CLK.** They move one byte
+per FIFO access, with a timeout check per byte, which is slower than the
+bus (80 MHz x 2 bytes). When the FIFO runs empty on a write, or full on a
+read, the OCTOSPI stops CLK until the software catches up (RM0468 25.4).
+So in every run above, writes went out a cycle or two at a time with pauses
+in between, and reads ran continuously only for the first 32 bytes (the
+FIFO). How it was found:
+
+- PRBS writes at 80 MHz `y80` failed about 1 transfer in 65, always in
+  bytes 2..7, a 0 read as 1 (mostly IO0/IO1). The same transfers failed
+  with the same bit at 4, 8, 32 and 256 bytes per transfer, and at 70 MHz
+  the bad bytes moved later.
+- Loop writes with exactly the same bytes (`--mode loopprbs`, no address
+  phase): 100,000 clean. The simulation of the failing seeds was clean too.
+- During the 40-cycle instruction + address phase the CPU gets a few bytes
+  into the FIFO; those go out back to back, then CLK starts stalling. A
+  loop write has only the 8-cycle instruction, so it stalls from the
+  first data cycle.
+- Nucleo `u1` (32-bit FIFO accesses, CLK runs continuously): the plain
+  loopback test at 80 MHz `y80` failed 101 of 384 transfers, errors
+  anywhere in the 256 bytes, with the same signature.
+
+Results with `u1` (setup C, `l8 q1 k1`, 256 bytes):
+
+| CLK    | PRBS reads              | read calibration, clean `y`   | PRBS writes                 |
+| ------ | ----------------------- | ----------------------------- | --------------------------- |
+| 80 MHz | `y80` 100,000 clean     | `y65..y90` (10,000 per `y`)   | ~1 in 4 bad (loopback run)  |
+| 70 MHz | -                       | `y48..y119` (5,000 per `y`)   | 101 bad in 1,339 (7.5e-2)   |
+| 60 MHz | -                       | `y30..y128+`                  | 100,000 clean               |
+| 50 MHz | -                       | `y20..y128+`                  | 100,000 clean               |
+
+- **Reads hold at 80 MHz with CLK running continuously.** With 10,000
+  reads per `y` the calibration picks `y77` (by hand: `y80`); its clean run
+  is still a little wider than the long-run window (`y72..y88`), so use
+  20,000 or more for a final setting.
+- **Writes with a continuously running clock are limited to 60 MHz** with
+  this Au design. The errors are single bits, almost always 0 read as 1,
+  mostly IO0/IO1, anywhere in the transfer. Reads have `y` (centred by
+  calibration); write sampling in the Au is a fixed IDELAY (`IN_DELAY` = 5
+  taps, from the timing model, never measured). Next step (not done yet):
+  IDELAY in VAR_LOAD mode, set by an opcode, and a write calibration with
+  PRBS writes like `c<n>` for reads.
+- With `u1` the throughput is limited by the CPU, not the bus: about 20-23
+  MB/s one way. The full 160 MB/s at 80 MHz would need DMA (MDMA).
 
 ### Recommended settings per CLK rate
+
+These were all found with the HAL's byte-by-byte FIFO access (`u0`), so
+CLK stalled between data cycles (see the previous section). With a
+continuously running clock reads still pass at 80 MHz, but writes only up
+to 60 MHz.
 
 | CLK     | MB/s | settings (`l8 q1`, `w196`) | likely window | data | setup | basis |
 | ------- | ---- | -------------------------- | ------------- | ---- | ----- | ----- |
@@ -645,10 +784,14 @@ are checked with random data too; lines are 196 bytes from 75 MHz on.
 
 Findings from one board at one temperature, on jumper wires, with an FPGA
 as the OSPI device (results under "Bring-up" above). In short: octal DTR works, with any
-data, up to 80 MHz with DQS (160 MB/s) on this wiring, after adding one GND
-wire twisted with IO3 (75 MHz without it). 90 MHz may or may not work
-depending on the wiring (1.8e-4 errors per transfer here). 100-110 MHz
-passes long runs with friendly data and fails with random data.
+data, up to 80 MHz with DQS on this wiring, after adding one GND wire
+twisted with IO3 (75 MHz without it), **but only while the HAL's byte-by-byte
+FIFO access makes CLK stall between data cycles**. With CLK running
+continuously (`u1`, 2026-12-07) reads still pass at 80 MHz, writes only up
+to 60 MHz (see "PRBS tests and a continuously running clock"). 90 MHz may
+or may not work depending on the wiring (1.8e-4 errors per transfer here,
+stalled clock). 100-110 MHz passes long runs with friendly data and fails
+with random data.
 
 **1. Use DQS for reads.** Without DQS the H7 samples on its own clock, after
 the round trip CLK out -> device clock-to-out (3-8 ns on the Au) -> wires
@@ -693,7 +836,12 @@ not always enough, a full-length one was (`w196`). Flash drivers often hide
 this by reading the ID or SFDP first. Root cause unknown; it may come from
 setting the delay block by hand, without its calibration.
 
-**5. Writes are the easy direction.** With DHQC the H7 shifts its outputs by
+**5. Writes looked like the easy direction, but weren't.** All the write
+results in this point were with CLK stalling between data cycles (HAL
+byte-by-byte FIFO access). With CLK running continuously, writes fail from
+70 MHz (60 MHz clean): see "PRBS tests and a continuously running clock".
+A test whose software is slower than the bus doesn't measure the bus.
+With DHQC the H7 shifts its outputs by
 a quarter cycle, so the data arrives centred on the clock edges. With
 random data (Nucleo `e1`: write back what was read) writes were clean at
 70 MHz (1000 lines), 75, 80 and 90 MHz (2 x 10000 lines each) and 100 MHz (438 lines, while reads failed 1 line in
@@ -716,8 +864,10 @@ than a memory chip's, so an FPGA peripheral needs DQS even more.
 Bottom line: on jumper wires with an extra GND wire twisted with IO3, octal
 DTR with DQS is reliable for any data at 80 MHz (`k1 y80`, window about
 `y72..y88`, 48.6 million random 256-byte loop transfers in 46 minutes, plus 2 x 1,000,000, without an
-error).
-That is the realistic limit of this setup. 90 MHz (`k1 y64`) may or may
+error), **with the HAL's stalling FIFO access**. With CLK running
+continuously, reads still hold at 80 MHz but writes only up to 60 MHz, with
+the Au's fixed input delay (write calibration is the open next step).
+With the stalled clock, 80 MHz is the realistic limit of this setup. 90 MHz (`k1 y64`) may or may
 not work depending on the wiring: it passed 2 x 10000 random lines, but
 the loop test found 1.8e-4 errors per transfer. Settings for every rate
 tried: "Recommended settings per CLK rate" above. For another rate, start at

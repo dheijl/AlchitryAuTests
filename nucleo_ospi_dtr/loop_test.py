@@ -21,15 +21,32 @@ wrong:
 Each error line says how many bytes were wrong, the first one, and which
 bits were wrong in any byte, translated to IO lines for 4 and 8 lines.
 
+--mode read / --mode write test one direction only, with PRBS data from a
+seed per transfer that goes to the Au in the address phase (both sides
+generate the data, see the README, "PRBS"):
+  read   the Au sends, the Nucleo compares. Errors: READ, or SEED when the
+         Au's status shows it got another seed.
+  write  the Nucleo sends, the Au compares and the Nucleo reads its status.
+         Errors: WRITE, SEED (the Au checked another seed), STATUS (no two
+         status reads agreed: result unknown).
+
+--calibrate first sweeps the delay block (y1..y128 at the current k) with
+PRBS reads, prints a map (. = clean, 1-9 = bad transfers, # = 10 or more)
+and sets y to the middle of the longest clean run. Only reads depend on y.
+
 Usage:
   ./loop_test.py -n 100000 -i f100,l8,q1,y64      # 100000 transfers of 256 bytes
   ./loop_test.py -n 0 -i f90,l8,q1,k1,y64         # until Ctrl-C
   ./loop_test.py -n 1000000 --length 196 --seed 7 -i f110,l8,q1,y52
   ./loop_test.py -n 10000 --dump -i f110,l8,q1,y40   # hex of each bad transfer
+  ./loop_test.py -n 100000 --mode write -i f80,l8,q1,k1,y80
+  ./loop_test.py --calibrate --cal-only -i f80,l8,q1,k1   # just find y
+  ./loop_test.py --calibrate 5000 -n 1000000 --mode read -i f90,l8,q1,k1
 
 Things to know:
   - Needs the Au design with the loop opcodes (opcode + 0x10, see
-    src/ospi_peripheral.sv) and Nucleo_OSPI_DTR with r<n>.
+    src/ospi_peripheral.sv) and Nucleo_OSPI_DTR with r<n>; --mode
+    read/write and --calibrate need the PRBS opcodes and m<n>/c<n>.
   - -i takes the same settings as serial_test.py (f, l, q, d, y, k, w; e has
     no effect here). Without -i the Nucleo keeps its current settings.
   - --length must be even (2..256), as for the Nucleo's other DTR transfers.
@@ -49,6 +66,7 @@ import serial
 
 FIRMWARE = "Nucleo_OSPI_DTR"
 LEN_EVEN = True             # DTR: the Nucleo takes even lengths only
+MODES = {"loop": 0, "read": 1, "write": 2, "loopprbs": 3}  # m<n>
 
 
 def io_lines(bits, width):
@@ -77,6 +95,69 @@ def send(mcu, cmd, wait=0.3):
     return replies
 
 
+def calibrate(mcu, per_y):
+    """Run c<per_y> on the Nucleo, print the map and its verdict.
+    Returns the y it set, or None (no clean run, or stopped)."""
+    mcu.reset_input_buffer()
+    mcu.write(f"c{per_y}\n".encode())
+    bad = {}
+    result = None
+    new_y = None
+    interrupted = False
+    last_rx = time.monotonic()
+    while True:
+        try:
+            mcu.timeout = 0.5
+            line = mcu.readline().decode(errors="replace").strip()
+        except KeyboardInterrupt:
+            if interrupted:
+                sys.exit("\ninterrupted")
+            interrupted = True
+            mcu.write(b"x\n")           # the Nucleo stops and keeps its y
+            print("\ncalibration interrupted")
+            last_rx = time.monotonic()
+            continue
+        if not line:
+            if time.monotonic() - last_rx > 10:
+                sys.exit("\nno answer from the Nucleo during calibration")
+            continue
+        last_rx = time.monotonic()
+        if line.startswith("CALY "):
+            y, b, _ = (int(x) for x in line.split()[1:4])
+            bad[y] = b
+            print(f"\rcalibrating: y{y}  ", end="", flush=True)
+        elif line == "CAL END":
+            break
+        elif line.startswith("CAL: clean"):
+            result = line
+            m = re.search(r"set y(\d+)", line)
+            new_y = int(m.group(1)) if m else None
+        elif line.startswith("CAL:"):
+            if result is None and not line.startswith("CAL: k"):
+                result = line
+            else:
+                print("\rNucleo " + line + " " * 10)
+        else:
+            print("\rNucleo: " + line + " " * 10)
+    print("\r" + " " * 30 + "\r", end="")
+    # the map, 32 y values per row
+    for start in range(1, 129, 32):
+        row = ""
+        for y in range(start, start + 32):
+            b = bad.get(y)
+            row += " " if b is None else "." if b == 0 else str(b) if b < 10 else "#"
+        print(f"  y{start:3d}..{start + 31:3d}  {row}")
+    print("Nucleo " + (result or "CAL: no result"))
+    # the settings lines that follow CAL END
+    end = time.monotonic() + 0.5
+    while time.monotonic() < end:
+        mcu.timeout = max(0.0, end - time.monotonic())
+        line = mcu.readline().decode(errors="replace").strip()
+        if line.startswith("Bus:"):
+            print("Nucleo " + line)
+    return new_y
+
+
 def main():
     ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
     ap.add_argument("--nucleo", metavar="PORT", default="auto",
@@ -95,6 +176,12 @@ def main():
                     help="Nucleo settings to send first, as for serial_test.py, e.g. f100,l8,q1,y64")
     ap.add_argument("--settle", type=float, default=1.0,
                     help="seconds to wait after -i before testing (default 1)")
+    ap.add_argument("--mode", choices=MODES, default="loop",
+                    help="loop: write + read back (default); read / write: PRBS, one direction only; loopprbs: loop with the PRBS data (no address phase)")
+    ap.add_argument("--calibrate", metavar="N", type=int, nargs="?", const=1000,
+                    help="first calibrate y with N PRBS reads per y (default 1000)")
+    ap.add_argument("--cal-only", action="store_true",
+                    help="with --calibrate: stop after the calibration")
     args = ap.parse_args()
 
     if args.count < 0:
@@ -103,6 +190,10 @@ def main():
         sys.exit("--length must be " + ("even, 2..256" if LEN_EVEN else "1..256"))
     if not 0 <= args.seed <= 0xFFFFFFFF:
         sys.exit("--seed must be 0..4294967295")
+    if args.calibrate is not None and args.calibrate < 1:
+        sys.exit("--calibrate must be 1 or more")
+    if args.cal_only and args.calibrate is None:
+        sys.exit("--cal-only needs --calibrate")
     init_cmds = []
     if args.init:
         try:
@@ -121,7 +212,8 @@ def main():
         nucleo_init(mcu, init_cmds, args.settle)
 
     replies = []
-    for cmd in (f"n{args.length}", f"z{args.seed}", f"v{int(args.dump)}", "?"):
+    for cmd in (f"n{args.length}", f"z{args.seed}", f"v{int(args.dump)}",
+                f"m{MODES[args.mode]}", "?"):
         replies += send(mcu, cmd)
     bad = [l for l in replies if "must be" in l]
     if bad:
@@ -130,12 +222,21 @@ def main():
     loop = [l for l in replies if l.startswith("Loop:")]
     if not bus or not loop:
         sys.exit(f"no 'Bus:'/'Loop:' reply from the Nucleo (is it running {FIRMWARE} with r<n>?)")
+    if args.mode != "loop" and "mode" not in loop[-1]:
+        sys.exit(f"the Nucleo doesn't know m<n> (needs {FIRMWARE} with the PRBS tests)")
     m = re.match(r"Bus: (\d+) line", bus[-1])
     width = int(m.group(1)) if m else 0
     if not init_cmds:
         clk = [l for l in replies if l.startswith("CLK:")]
         for l in clk[-1:] + bus[-1:]:
             print("Nucleo " + l)
+
+    if args.calibrate is not None:
+        new_y = calibrate(mcu, args.calibrate)
+        if args.cal_only:
+            return 0 if new_y is not None else 1
+        if new_y is None:
+            sys.exit("calibration found no clean y; not testing")
 
     mcu.reset_input_buffer()
     mcu.write(f"r{args.count}\n".encode())
@@ -144,7 +245,8 @@ def main():
     stop_sent = False
     end_line = None
     last_rx = time.monotonic()
-    nbytes = 2 * args.length            # written + read per transfer
+    # bytes per transfer: loop writes and reads them, PRBS one way only
+    nbytes = (2 if args.mode.startswith("loop") else 1) * args.length
 
     def stop(why):
         """Ask the Nucleo to stop; it still sends its END line."""
@@ -187,7 +289,7 @@ def main():
                 print("\r" + line + extra + " " * 10)
                 if args.max_errors and errors >= args.max_errors:
                     stop(f"{errors} bad transfers (--max-errors)")
-            elif line.startswith(("GOT:", "WANT:", "AGAIN:")):
+            elif line.startswith(("GOT:", "WANT:", "AGAIN:", "SEED:")):
                 print("   " + line)
             elif line.startswith("END "):
                 end_line = line
@@ -199,15 +301,18 @@ def main():
             stop("interrupted")
             last_rx = time.monotonic()
 
+    # END <done> <errors> <kind> <n> ... ms <ms>[ stopped]
     f = end_line.split()
     done, errs = int(f[1]), int(f[2])
-    kinds = dict(zip(f[3:11:2], (int(x) for x in f[4:11:2])))
-    ms = int(f[f.index("ms") + 1])
+    i_ms = f.index("ms")
+    kinds = dict(zip(f[3:i_ms:2], (int(x) for x in f[4:i_ms:2])))
+    ms = int(f[i_ms + 1])
     progress(done, errs, ms)
     print()
     detail = ", ".join(f"{k} {v}" for k, v in kinds.items() if v)
+    way = {"loop": "each way", "loopprbs": "each way", "read": "read", "write": "written"}[args.mode]
     print(f"{done - errs}/{done} transfers OK" + (f" ({detail})" if detail else "")
-          + f", {done * args.length:,} bytes each way in {ms / 1000:.1f} s"
+          + f", {done * args.length:,} bytes {way} in {ms / 1000:.1f} s"
           + (", stopped early" if "stopped" in f else ""))
     return 1 if errs else 0
 

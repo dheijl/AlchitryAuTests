@@ -5,6 +5,8 @@
 // Transaction format (see ../README.md):
 //
 //   instruction  8 cycles, SDR, always 1 line (IO0), MSB first: the opcode
+//   address      PRBS opcodes only: 32 cycles, SDR, 1 line (IO0), MSB first:
+//                the seed
 //   dummy        DUMMY cycles, reads only (bus turnaround + prefetch)
 //   data         DTR: a transfer on each CLK edge, on 1, 4 or 8 lines, MSB
 //                first. Per cycle: 8 lines 2 bytes, 4 lines 1 byte (high
@@ -26,6 +28,17 @@
 //   0x9E    loop write                     1-0-8D
 //   0x9D    loop read                      1-0-8D
 //
+//   PRBS tests (one direction at a time, for delay calibration):
+//   0xA1    PRBS write (Au checks)         1-1-1D
+//   0xA4    PRBS write                     1-1-4D
+//   0xA8    PRBS write                     1-1-8D
+//   0xB1    PRBS read  (Au generates)      1-1-1D, data on IO1
+//   0xB4    PRBS read                      1-1-4D
+//   0xB8    PRBS read                      1-1-8D
+//   0xC1    status read                    1-0-1D, data on IO1
+//   0xC4    status read                    1-0-4D
+//   0xC8    status read                    1-0-8D
+//
 // These are made-up opcodes (only 0x0D is a flash DTR read), different from
 // the SDR ones so that an SDR controller gets no answer instead of garbage.
 // Any other opcode is ignored (the Au never drives the bus and the data is
@@ -36,6 +49,30 @@
 // serial port (which would take 2.6 ms for 256 bytes at 1 Mbaud). A loop
 // read returns the receive buffer from address 0, i.e. what the last write
 // stored, with no 0xFF filler (beyond 256 bytes it wraps around).
+//
+// PRBS data: a 32-bit Galois LFSR, taps 32,22,2,1 (mask 0x80200003),
+// loaded with the seed from the address phase (seed 0 -> 0xFFFFFFFF, an
+// LFSR must not be all zeros). Each byte is the low byte of the state,
+// after which the state advances 8 steps:
+//     byte = s & 0xFF;  repeat 8: s = (s >> 1) ^ (s & 1 ? 0x80200003 : 0)
+// A PRBS read sends that sequence (any length, no filler). A PRBS write
+// compares each byte with it; the data is also stored in the receive buffer
+// as by a loop write (a loop read returns what arrived), no echo, no DRQ.
+//
+// Status read: 20 bytes (then 0xFF), multi-byte values big-endian:
+//    0..3   seed of the last PRBS read or write, as received
+//    4..5   bytes checked by the last PRBS write
+//    6..7   bad bytes in it
+//    8..9   index of the first bad byte (0xFFFF: none)
+//   10      OR of (received XOR expected) over its bytes: the bad bits
+//   11      0x5A (to recognise a status read)
+//   12..15  PRBS writes since power-up (wraps)
+//   16..19  of these, writes with a bad byte (wraps)
+// The check is pipelined, so the last byte of a PRBS write is counted at
+// the first CLK edge of the next transaction and the two counters include
+// that write from its second edge on (NCS high has no clock edge to do it
+// at). A status read right after a PRBS write sees all of it. The Nucleo
+// uses differences of the counters, so nothing needs clearing.
 //
 // Writes: the controller must send one more CLK cycle than the data needs
 // (Nucleo_OSPI_DTR adds 2 bytes on 8 lines, 1 byte on 4 or 1 line). A
@@ -75,6 +112,9 @@
 //  - Read data cycle k: the I/O cells send the first transfer at
 //    f_(7+DUMMY+k), the second at c_(8+DUMMY+k). Without DQS the controller
 //    samples each half a cycle later (plus its delay block).
+//  - With an address phase (PRBS opcodes) its bits are sampled at
+//    c_8..c_39, the seed is complete at f_39, and everything above moves 32
+//    cycles later (write data from cycle 40, dummy cycles from cycle 40).
 //
 // NCS high asynchronously sets `fresh` and puts the data pins and DQS in high
 // impedance, but only once it has lasted (ncs_end below): the Au's own read
@@ -131,11 +171,40 @@ module ospi_peripheral #(
     localparam logic [7:0] OP_WRITE_8 = 8'h8E;
     localparam logic [7:0] OP_READ_8  = 8'h8D;
     localparam logic [7:0] OP_LOOP    = 8'h10;  // added for the loopback opcodes
+    localparam logic [7:0] OP_PW_1    = 8'hA1;  // PRBS write
+    localparam logic [7:0] OP_PW_4    = 8'hA4;
+    localparam logic [7:0] OP_PW_8    = 8'hA8;
+    localparam logic [7:0] OP_PR_1    = 8'hB1;  // PRBS read
+    localparam logic [7:0] OP_PR_4    = 8'hB4;
+    localparam logic [7:0] OP_PR_8    = 8'hB8;
+    localparam logic [7:0] OP_ST_1    = 8'hC1;  // status read
+    localparam logic [7:0] OP_ST_4    = 8'hC4;
+    localparam logic [7:0] OP_ST_8    = 8'hC8;
+
+    localparam logic [31:0] LFSR_TAPS = 32'h80200003;
+    localparam logic [31:0] SEED0     = 32'hFFFFFFFF;  // used for seed 0
+    localparam int          NSTAT     = 20;            // status bytes
+
+    // 8 LFSR steps (one byte)
+    function automatic logic [31:0] lfsr_step8(input logic [31:0] s);
+        for (int i = 0; i < 8; i++)
+            s = (s >> 1) ^ ({32{s[0]}} & LFSR_TAPS);
+        return s;
+    endfunction
 
     typedef enum logic [1:0] { W1, W4, W8 } width_t;
 
+    // where read data comes from
+    typedef enum logic [1:0] {
+        S_TX,       // transmit buffer, 0xFF after tx_len
+        S_LOOP,     // receive buffer (loop read)
+        S_PRBS,     // the LFSR
+        S_STAT      // the status bytes
+    } src_t;
+
     typedef enum logic [2:0] {
         INSTR,      // receiving the opcode
+        ADDR,       // receiving the seed (PRBS opcodes)
         DUMMY_CYC,  // read: waiting for the data phase
         RD,         // read data: the next falling edge launches a cycle
         WR,         // write data
@@ -289,19 +358,64 @@ module ospi_peripheral #(
     logic [7:0] rd_b0   = 8'hff;    // read: the byte(s) being sent
     logic [7:0] rd_b1   = 8'hff;
     logic [8:0] rd_addr = '0;       // read: the next byte to load
-    logic       loop    = 1'b0;     // loopback opcode: read the receive buffer
+    src_t       src     = S_TX;     // read: where the data comes from
+    logic       addr_rd = 1'b0;     // address phase: a read follows (else a write)
+    logic [4:0] acnt    = '0;       // address bits received - 1
+    logic [30:0] ashift = '0;       // address bits so far
+
+    // PRBS state
+    logic [31:0] lfsr      = SEED0;
+    logic [31:0] last_seed = '0;    // status: the last seed received
+    logic        pchk      = 1'b0;  // PRBS write: check the incoming bytes
+    logic        pw_pend   = 1'b0;  // a PRBS write is not counted yet
+    // The incoming bytes are complete only half a period before the falling
+    // edge that checks them (wb comes straight from the IDDRs), so that edge
+    // only registers the compare (cq_*); the counters follow at the next
+    // falling edge. For the last byte of a write that is f_0 of the next
+    // transaction, and pw_xfers / pw_badx are updated at f_1.
+    logic        cq_v      = 1'b0;  // cq_d0/cq_d1 hold a checked cycle
+    logic [7:0]  cq_d0     = '0;    // received XOR expected, first byte
+    logic [7:0]  cq_d1     = '0;    //   second byte (8 lines), else 0
+    logic [15:0] pw_cnt    = '0;    // last PRBS write: bytes checked
+    logic [15:0] pw_bad    = '0;    //   bad bytes
+    logic [15:0] pw_first  = 16'hffff;  // first bad byte
+    logic [7:0]  pw_bits   = '0;    //   bad bits
+    logic [31:0] pw_xfers  = '0;    // PRBS writes counted
+    logic [31:0] pw_badx   = '0;    //   with a bad byte
 
     logic [7:0] op;
     assign op = {ishift, in_r[0]};
 
+    logic [31:0] seed;              // the address, at f_39
+    assign seed = {ashift, in_r[0]};
+
+    logic [31:0] l8, l16;           // the LFSR 1 and 2 bytes on
+    assign l8  = lfsr_step8(lfsr);
+    assign l16 = lfsr_step8(l8);
+
     logic last_sl;                  // this cycle completes a byte
     assign last_sl = width != W1 || sl == 2'd3;
 
+    // status bytes, see the top of this file
+    logic [7:0] stat [NSTAT];
+    always_comb begin
+        {stat[0], stat[1], stat[2], stat[3]}     = last_seed;
+        {stat[4], stat[5]}                       = pw_cnt;
+        {stat[6], stat[7]}                       = pw_bad;
+        {stat[8], stat[9]}                       = pw_first;
+        stat[10]                                 = pw_bits;
+        stat[11]                                 = 8'h5A;
+        {stat[12], stat[13], stat[14], stat[15]} = pw_xfers;
+        {stat[16], stat[17], stat[18], stat[19]} = pw_badx;
+    end
+
     // read: the next byte(s) from the transmit buffer, 0xFF after tx_len,
-    // or for a loop read from the receive buffer
+    // for a loop read from the receive buffer, or the status bytes (PRBS
+    // reads take theirs from the LFSR at the load below)
     logic [8:0] rd_next;
     logic [7:0] tx_b0, tx_b1;
     logic [7:0] lp_b0, lp_b1;
+    logic [7:0] st_b0, st_b1;
     logic [7:0] src_b0, src_b1;
     assign rd_next = rd_addr + 9'd1;
     assign tx_b0 = rd_addr < {1'b0, tx_len}
@@ -309,8 +423,15 @@ module ospi_peripheral #(
     assign tx_b1 = rd_next < {1'b0, tx_len} ? tx_odd[rd_addr[7:1]] : 8'hff;   // 8 lines: rd_addr is even
     assign lp_b0 = rd_addr[0] ? rx_odd[rd_addr[7:1]] : rx_even[rd_addr[7:1]];
     assign lp_b1 = rx_odd[rd_addr[7:1]];
-    assign src_b0 = loop ? lp_b0 : tx_b0;
-    assign src_b1 = loop ? lp_b1 : tx_b1;
+    assign st_b0 = rd_addr < 9'(NSTAT) ? stat[rd_addr[4:0]] : 8'hff;
+    assign st_b1 = rd_next < 9'(NSTAT) ? stat[rd_next[4:0]] : 8'hff;
+    always_comb
+        case (src)
+            S_LOOP:  {src_b0, src_b1} = {lp_b0, lp_b1};
+            S_STAT:  {src_b0, src_b1} = {st_b0, st_b1};
+            S_PRBS:  {src_b0, src_b1} = {lfsr[7:0], l8[7:0]};
+            default: {src_b0, src_b1} = {tx_b0, tx_b1};
+        endcase
 
     // read: load the next byte(s) at this edge (the cycle launched at the
     // next falling edge is the first to use them)
@@ -339,7 +460,19 @@ module ospi_peripheral #(
         we_odd  = rx_we && (width == W8 ||  rx_count[0]);
     end
 
-    assign rx_we = !fresh && phase == WR && !wfirst && last_sl && !rx_count[8];
+    logic byte_done;                // write: this cycle completes byte(s)
+    assign byte_done = !fresh && phase == WR && !wfirst && last_sl;
+    assign rx_we = byte_done && !rx_count[8];
+
+    // PRBS write: compare with the LFSR (1 and 4 lines: wd_even = wd_odd,
+    // one byte; 8 lines: two bytes). bad0/bad1 are from the registered
+    // compare.
+    logic [7:0] diff0, diff1;
+    logic       bad0, bad1;
+    assign diff0 = wd_even ^ lfsr[7:0];
+    assign diff1 = width == W8 ? wd_odd ^ l8[7:0] : 8'h00;
+    assign bad0  = |cq_d0;
+    assign bad1  = |cq_d1;
 
     always_ff @(negedge sck_fab) begin
         if (we_even) rx_even[rx_count[7:1]] <= wd_even;
@@ -360,15 +493,25 @@ module ospi_peripheral #(
         end else begin
             case (phase)
                 INSTR: begin
+                    // f_1: count the PRBS write that ended before this
+                    // transaction (its last byte was counted at f_0)
+                    if (ibit == 3'd1 && pw_pend) begin
+                        pw_pend  <= 1'b0;
+                        pw_xfers <= pw_xfers + 32'd1;
+                        if (pw_bad != '0)
+                            pw_badx <= pw_badx + 32'd1;
+                    end
                     ishift <= op[6:0];
                     ibit   <= ibit + 3'd1;
                     sl     <= '0;
                     wfirst <= 1'b1;
                     dcnt   <= 4'(DUMMY - 1);
+                    acnt   <= '0;
                     if (ibit == 3'd7) begin
                         dbg_op <= op;   // DEBUG
                         phase <= SKIP;
-                        loop  <= 1'b0;
+                        src   <= S_TX;
+                        pchk  <= 1'b0;
                         case (op)
                             OP_WRITE_1: begin phase <= WR;        width <= W1; last_wr <= 1'b1; end
                             OP_WRITE_4: begin phase <= WR;        width <= W4; last_wr <= 1'b1; end
@@ -380,11 +523,42 @@ module ospi_peripheral #(
                             OP_WRITE_1 + OP_LOOP: begin phase <= WR;        width <= W1; end
                             OP_WRITE_4 + OP_LOOP: begin phase <= WR;        width <= W4; end
                             OP_WRITE_8 + OP_LOOP: begin phase <= WR;        width <= W8; end
-                            OP_READ_1 + OP_LOOP:  begin phase <= DUMMY_CYC; width <= W1; loop <= 1'b1; end
-                            OP_READ_4 + OP_LOOP:  begin phase <= DUMMY_CYC; width <= W4; loop <= 1'b1; end
-                            OP_READ_8 + OP_LOOP:  begin phase <= DUMMY_CYC; width <= W8; loop <= 1'b1; end
+                            OP_READ_1 + OP_LOOP:  begin phase <= DUMMY_CYC; width <= W1; src <= S_LOOP; end
+                            OP_READ_4 + OP_LOOP:  begin phase <= DUMMY_CYC; width <= W4; src <= S_LOOP; end
+                            OP_READ_8 + OP_LOOP:  begin phase <= DUMMY_CYC; width <= W8; src <= S_LOOP; end
+                            // PRBS: the seed first; no last_wr / last_rd either
+                            OP_PW_1: begin phase <= ADDR; width <= W1; addr_rd <= 1'b0; pchk <= 1'b1; end
+                            OP_PW_4: begin phase <= ADDR; width <= W4; addr_rd <= 1'b0; pchk <= 1'b1; end
+                            OP_PW_8: begin phase <= ADDR; width <= W8; addr_rd <= 1'b0; pchk <= 1'b1; end
+                            OP_PR_1: begin phase <= ADDR; width <= W1; addr_rd <= 1'b1; src <= S_PRBS; end
+                            OP_PR_4: begin phase <= ADDR; width <= W4; addr_rd <= 1'b1; src <= S_PRBS; end
+                            OP_PR_8: begin phase <= ADDR; width <= W8; addr_rd <= 1'b1; src <= S_PRBS; end
+                            OP_ST_1: begin phase <= DUMMY_CYC; width <= W1; src <= S_STAT; end
+                            OP_ST_4: begin phase <= DUMMY_CYC; width <= W4; src <= S_STAT; end
+                            OP_ST_8: begin phase <= DUMMY_CYC; width <= W8; src <= S_STAT; end
                             default: ;
                         endcase
+                    end
+                end
+                ADDR: begin
+                    ashift <= seed[30:0];
+                    acnt   <= acnt + 5'd1;
+                    if (acnt == 5'd31) begin
+                        // f_39: the seed is complete. dcnt, wfirst and sl
+                        // still have the values INSTR gave them.
+                        last_seed <= seed;
+                        lfsr      <= seed == '0 ? SEED0 : seed;
+                        phase     <= addr_rd ? DUMMY_CYC : WR;
+                        // a PRBS write starts: new statistics (here and
+                        // not at the decode, where the last opcode bit
+                        // arrives only half a period before)
+                        if (!addr_rd) begin
+                            pw_pend  <= 1'b1;
+                            pw_cnt   <= '0;
+                            pw_bad   <= '0;
+                            pw_first <= 16'hffff;
+                            pw_bits  <= '0;
+                        end
                     end
                 end
                 DUMMY_CYC: begin
@@ -402,6 +576,8 @@ module ospi_peripheral #(
                         sl  <= sl + 2'd1;
                         if (rx_we)
                             rx_count <= rx_count + (width == W8 ? 9'd2 : 9'd1);
+                        if (pchk && byte_done)
+                            lfsr <= width == W8 ? l16 : l8;
                     end
                 default: ;  // SKIP
             endcase
@@ -410,6 +586,28 @@ module ospi_peripheral #(
                 rd_b0   <= src_b0;
                 rd_b1   <= src_b1;
                 rd_addr <= rd_addr + (width == W8 ? 9'd2 : 9'd1);
+                if (src == S_PRBS)
+                    lfsr <= width == W8 ? l16 : l8;
+            end
+        end
+
+        // PRBS write check, stage 1: register the compare (byte_done is 0
+        // at f_0)
+        cq_v  <= pchk && byte_done;
+        cq_d0 <= diff0;
+        cq_d1 <= diff1;
+
+        // stage 2, one falling edge later (also at f_0). width is still
+        // that of the write: it only changes at f_7.
+        if (cq_v) begin
+            pw_cnt  <= pw_cnt + (width == W8 ? 16'd2 : 16'd1);
+            pw_bad  <= pw_bad + 16'(bad0) + 16'(bad1);
+            pw_bits <= pw_bits | cq_d0 | cq_d1;
+            if (pw_first == 16'hffff) begin
+                if (bad0)
+                    pw_first <= pw_cnt;
+                else if (bad1)
+                    pw_first <= pw_cnt + 16'd1;
             end
         end
     end

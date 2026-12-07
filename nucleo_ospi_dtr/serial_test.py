@@ -164,6 +164,7 @@ NUCLEO_SETTINGS = {
     "k": ("delay block tap", range(1, 13)),
     "w": ("warmup bytes", range(0, 197, 2)),
     "e": ("write data (0 = fox text, 1 = echo of the read)", range(2)),
+    "u": ("FIFO access (0 = HAL bytes, 1 = 32-bit)", range(2)),
 }
 
 
@@ -178,7 +179,7 @@ def parse_init(spec):
     for x in items:
         key, val = x[:1], x[1:]
         if key not in NUCLEO_SETTINGS or not val.isdigit():
-            raise ValueError(f"'{x}': expected f<MHz>, l<n>, q<n>, d<n>, y<n>, k<n>, w<n> or e<n>")
+            raise ValueError(f"'{x}': expected f<MHz>, l<n>, q<n>, d<n>, y<n>, k<n>, w<n>, e<n> or u<n>")
         what, allowed = NUCLEO_SETTINGS[key]
         if int(val) not in allowed:
             raise ValueError(f"'{x}': {what} must be one of {list(allowed)}"
