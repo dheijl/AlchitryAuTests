@@ -54,6 +54,8 @@ edges can go into the same file. --hcalibrate N --harvest FILE [--harvest
 FILE2 ...] sends them to the Nucleo (h<seed>:<i>, up to 512, duplicates
 dropped) and calibrates y with N reads of each per y (ch<n>), the transfers
 stored with loop writes as in --pcalibrate. --length comes from the file.
+A file is only valid for the wiring, rate, length and j/i taps it was
+harvested with (README, "Harvest files").
 
 --auto does all of it: a PRBS sweep (--calibrate N, default 5000 reads per
 y) gives a window; random loop transfers at the y just outside each edge
@@ -65,7 +67,9 @@ finds nothing new (at most 4 rounds). Then --auto-repeats replays with
 y values clean in the PRBS sweep and in every replay (the edges move a
 little between runs). New transfers go to --save (default
 harvest_<date>_<time>.txt); --harvest files (e.g. a known rare one) are
-replayed with them. Each harvest run uses its own seed. With --wcalibrate
+replayed with them and take places in the Nucleo's 512 first. --auto
+never reads harvest files by itself: not the --save file, not any h*.txt;
+only those named with --harvest. Each harvest run uses its own seed. With --wcalibrate
 the write calibration runs first, with the y from -i.
 
 Usage:
@@ -569,13 +573,13 @@ def main():
     ap.add_argument("--pcontext", metavar="CTX", default="0",
                     help="with --pcalibrate: read the real bytes around the IO1 crosstalk failure (seed 1 transfer 4366010 byte 171) in random surroundings instead of the 12 buffers. L = +-L bytes (171+ = the whole transfer), B:A = B before and A after, B:A:K = and byte 171+K inverted (K signed), B:A:K:M = only the lines in hex mask M flipped. Default 0 = off")
     ap.add_argument("--save", metavar="FILE",
-                    help="append the transfers that fail with a read error to FILE, for --harvest (loop, read and loopprbs modes)")
+                    help="append the transfers that fail with a read error to FILE, for --harvest (loop, read and loopprbs modes); never read back")
     ap.add_argument("--hcalibrate", metavar="N", type=int, nargs="?", const=100,
                     help="calibrate y with N reads per y of each transfer in the --harvest files, stored with loop writes; runs last (default 100)")
     ap.add_argument("--harvest", metavar="FILE", action="append", default=[],
-                    help="a file written by --save, for --hcalibrate (may be given more than once)")
+                    help="a file written by --save, replayed by --hcalibrate or --auto (may be given more than once; the only way harvest files are read)")
     ap.add_argument("--auto", action="store_true",
-                    help="calibrate y automatically: PRBS window (--calibrate N reads per y, default 5000), harvest at its edges, replay, repeat at the new edges, then --auto-repeats final replays; new transfers go to --save FILE (default harvest_<date>_<time>.txt), --harvest files are replayed too. Loop mode only")
+                    help="calibrate y automatically: PRBS window (--calibrate N reads per y, default 5000), harvest at its edges, replay, repeat at the new edges, then --auto-repeats final replays; new transfers go to --save FILE (default harvest_<date>_<time>.txt), only --harvest files are replayed too (none are picked up automatically). Loop mode only")
     ap.add_argument("--auto-xfers", metavar="N", type=int, default=2000000,
                     help="with --auto: transfers per harvest run at most (default 2000000)")
     ap.add_argument("--auto-reads", metavar="N", type=int, default=2000,

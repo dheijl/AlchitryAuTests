@@ -1255,6 +1255,66 @@ transfers (2000 reads of each transfer per `y` unless noted):
   middle is `y80`. `y83` passed 20,000,000 random transfers, yet 2 of the
   harvested transfers fail there: random data alone can't place the edges.
 
+#### Harvest files
+
+A harvest file lists failing transfers, one per line. It doesn't hold the
+data: the Nucleo regenerates each transfer from its seed and index
+(`h<seed>:<i>`), so a file is small and only means something together
+with `Nucleo_OSPI_DTR`'s random generator.
+
+```
+# 2026-12-08 14:17:41 --auto --length 256 -i f80,l8,q1,k1,y83,u1,...
+loop 1796735861 256 8682 WRITE y58
+```
+
+The fields are source (`loop` = random loop transfers, `prbs` = PRBS
+reads), seed, length, transfer index, error class and the `y` it failed
+at. Only the first four are used; the class and `y` are notes. `#`
+starts a comment (each run writes a header line with its date and `-i`).
+
+**Written** only by `--save FILE`, always appending (with
+`--auto` and no `--save`: a new `harvest_<date>_<time>.txt`). Writing
+never reads the file, so running twice into one file can give duplicate
+lines, which are harmless (dropped on loading).
+
+**Read** only by `--harvest FILE` (repeatable), with `--hcalibrate` or
+`--auto`. **Nothing is picked up automatically:** `--auto` without
+`--harvest` starts from nothing (PRBS sweep, then its own harvest), even
+if harvest files are lying around, and it doesn't replay what is already
+in its own `--save` file either. To use old files, name them:
+
+```
+./loop_test.py --auto --harvest h_known.txt --harvest h80.txt --harvest h_auto.txt \
+    --cal-only -i f80,l8,q1,k1,y80,u1,i0,j17,i2:fe,i4:30
+```
+
+On loading, duplicates are dropped, all transfers must have the same
+length (`--length` is taken from them) and only the first 512 are used
+(the Nucleo's `HARV_MAX`). With `--auto`, the transfers from `--harvest`
+take places in those 512; new ones only fill what is left (at most 100
+per edge and round). With the three files here (335) that leaves 177.
+
+**When to use them:** a file is only valid for the wiring, CLK rate,
+length and write taps (`j`, `i`) it was harvested with; which transfers
+fail depends on all of these. On the same setup, replaying them is much
+faster than harvesting again and adds transfers a new harvest may miss
+(`--auto` alone gave `y79..y83`, all files together `y78..y82`). After a
+change to any of these, don't use them: they would most likely replay
+clean and say nothing about the new edges. Start a new harvest with
+`--auto --save` instead.
+
+The files in this directory (80 MHz, setup C with the CLK twist,
+`j17,i2:fe,i4:30`, 256 bytes):
+
+| file          | transfers | origin                                                          |
+| ------------- | --------- | --------------------------------------------------------------- |
+| `h_known.txt` | 1         | seed 1 transfer 4366010, the IO1 crosstalk transfer found by hand; rare enough that a new harvest is unlikely to find it again |
+| `h80.txt`     | 157       | `--save` runs at `y62` and `y93`                                |
+| `h_auto.txt`  | 177       | `--auto --save h_auto.txt`, harvested at `y58` and `y90`        |
+
+They are the data behind the table above and are needed to reproduce it;
+`--auto` itself doesn't need them.
+
 ### Calibrating from scratch
 
 For new wiring, another board or another CLK rate (8 lines, DQS, continuous
@@ -1282,7 +1342,8 @@ command lines one at a time and look at each result before going on.
    `./loop_test.py --auto --cal-only --save h<f>.txt -i f80,l8,q1,k1,y<3>,u1,<4>`.
    About 10 minutes. Keep the file: later runs on the same wiring can
    replay it with `--harvest h<f>.txt` (with any other known bad
-   transfers, as `h_known.txt` here). Check that round 2 found nothing new
+   transfers, as `h_known.txt` here); `--auto` never reads harvest files
+   by itself (see "Harvest files"). Check that round 2 found nothing new
    and how many `y` values are clean in all; fewer than about 3 means the
    rate is too high for the wiring.
 6. **Verify** at the `y` and taps found:
