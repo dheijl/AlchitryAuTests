@@ -18,7 +18,9 @@ Br breakout board on top (right), jumper wires for the signals and several
 GND wires. Until 2026-12-06 an unused Ft board sat between the Au and the
 Br; since then the Br is directly on the Au (the 75 MHz results below),
 and one more GND wire (a free GND pin on the Br to a GND pin on the Nucleo's
-Morpho header) is twisted with the IO3 wire (the 80-90 MHz results). "What this means in practice" at the end covers what wiring
+Morpho header) is twisted with the IO3 wire (the 80-90 MHz results). Since
+2026-12-08 the IO1 and IO4 wires are each twisted with a GND wire too
+(see "Second run: IO1 and IO4 twisted with GND"). "What this means in practice" at the end covers what wiring
 like this does at 100+ MHz.
 
 Why DTR without DQS first, and DQS as an option: see "Why no DQS yet" in
@@ -1509,6 +1511,71 @@ once in 20,000,000.
   IO4    ................................................................................1###############8#####8.....3689################
   ```
 
+#### Second run: IO1 and IO4 twisted with GND (2026-12-08)
+
+Since the IO1 and IO4 edges crossed at 80 MHz, the IO1 and IO4 wires were
+each twisted with a GND wire, as IO3 and CLK already were. While doing that the IO2
+wire came loose; with IO2 open every loop transfer failed (about half the
+bytes wrong, always bit `04` read as 0), so a run where every transfer
+fails on one line is a wire, not timing. After re-seating IO2:
+
+- **Replay of all known bad transfers** with the first run's 80 MHz
+  settings (`--hcalibrate 2000 --harvest h_known.txt --harvest
+  autocal_20261208_201758/h80.txt`, 162 transfers): **clean `y23..y89`**
+  (67 values) instead of none. IO1 has no early edge any more (clean
+  from `y1`); IO4's bad stretch starts at `y90` instead of `y81`; the early
+  side is now IO2/IO6 at `y10..y22`. These transfers were harvested on the
+  old wiring, so this only shows the old failures are gone; the new
+  wiring's own worst transfers come from the autocal run below.
+
+  ```
+  IO1    .........................................................................................................1..4..6........2#######
+  IO2    ..........46##89#31.........................................................................................................18##
+  IO4    .........................................................................................7###############9##4.....3.9###########
+  IO6    ##########64..21.79##3..........................................................................................................
+  ```
+
+- **`./autocal.py --rates 75,80,90 --harvest h_known.txt --keep-going`**,
+  `autocal_20261208_220445/`:
+
+| CLK    | reads: PRBS / clean in all harvested / set | write taps (`--wauto`)                               | verification (loop / writes) | margins (1M each)       |
+| ------ | ------------------------------------------- | ---------------------------------------------------- | ---------------------------- | ----------------------- |
+| 75 MHz | `y31..y106` / `y41..y100` / `y70`           | `j17,i0:1,i5:2,i16:4,i6:8,i11:10,i8:20,i19:40,i7:80` | 0 / 20M, 0 / 5M: **pass**    | `y68 y72 j15 j19` clean |
+| 80 MHz | `y38..y95` / `y45..y88` / `y66`             | `j17,i0:1,i5:2,i18:4,i6:8,i11:10,i8:a0,i21:40`       | 0 / 20M, 0 / 5M: **pass**    | `y64 y68 j15 j19` clean |
+| 90 MHz | `y40..y75` / `y59..y68` / `y63`             | `j15,i0:1,i4:2,i18:4,i5:8,i10:10,i8:a0,i22:40`       | 0 / 20M, 0 / 5M: **pass**    | `y65` clean; `y61` 1e-6 (IO7); `j13` 1e-6, `j17` 1.8e-4 (IO0) |
+
+- **75 MHz**: 60 clean `y` values instead of 18, identical in all three
+  final replays (they moved a step or two before).
+- **80 MHz now passes**: 44 clean `y` values where the first run had none,
+  more than 75 MHz had before. The verification used the same seed as the
+  first run (1779033703), so transfer 16,754,160, which failed then, passed
+  this time.
+- The window grew mostly on the early side (IO1's crosstalk errors were
+  the early edge), so the middle moved down: `y70` at 75 MHz (was `y81`),
+  `y66` at 80 MHz (was `y80`). `y = 10500 / f - 54` no longer fits; it
+  still lands inside the window.
+- **90 MHz passes, at the edge of IO0's write window**: before the twist
+  it had 1.8e-4 bad transfers and only `y66` left for reads. Now reads
+  have 10 clean `y` values (`y59..y68`, the same in all three replays),
+  and verification was clean. But IO0's write window is 2 taps wide
+  (`s-15..s-14`) and `j15,i0:1` puts it at `s-15`, its edge.
+  The `j` margins show it: `j13` (IO0 at `s-13`) 1 error in 1,000,000, a 0
+  read as 1 at an even byte; `j17` (`s-17`) 100 errors in 562,590
+  (1.8e-4), all IO0, all a 0 read as 1 at **odd** bytes. That matches IO0
+  at 80 MHz on the old wiring (early edge even bytes, late edge odd bytes).
+  On the read side `y61`, two steps inside the window, had one IO7 error
+  in 1,000,000 (`FF` read `7F`). **90 MHz works, but with almost no
+  write margin on IO0**; drift or a moved wire would push it out. IO0
+  is now the weak line, as IO1 and IO4 were. The next step for 90 MHz
+  would be a GND wire twisted with IO0 too.
+- The write windows per line show the same thing at every rate: IO0 is the
+  narrowest (75 MHz 20 taps, 80 MHz 12, 90 MHz 2), IO2 and IO6 the widest.
+- The write taps changed by a few taps per line (new wiring); `i8:a0` is
+  IO5 and IO7 on the same tap.
+- The old harvest files (`autocal_20261208_201758/h*.txt`, `h80*.txt`,
+  `h_auto.txt`) belong to the old wiring; only `h_known.txt` and this run's
+  `h<f>.txt` are worth replaying now.
+
 ### Calibrating from scratch
 
 For new wiring, another board or another CLK rate (8 lines, DQS, continuous
@@ -1559,7 +1626,27 @@ again at step 3; after changing only `j` or `i` by hand, repeat step 5.
 
 ### Recommended settings per CLK rate
 
-With a continuously running clock (`u1`) the 80 MHz setting is now
+With IO1 and IO4 twisted with GND (2026-12-08, see "Second run: IO1 and
+IO4 twisted with GND"), `autocal.py` found, with a continuously running
+clock (`u1`):
+
+- **80 MHz: `-i f80,l8,q1,k1,y66,u1,j17,i0:1,i5:2,i18:4,i6:8,i11:10,i8:a0,i21:40`**,
+  44 clean `y` values (`y45..y88`), 20,000,000 loop transfers and
+  5,000,000 writes clean, `y` ±2 and `j` ±2 clean.
+- **75 MHz: `-i f75,l8,q1,k1,y70,u1,j17,i0:1,i5:2,i16:4,i6:8,i11:10,i8:20,i19:40,i7:80`**,
+  60 clean `y` values (`y41..y100`), same verification, all clean.
+- **90 MHz: `-i f90,l8,q1,k1,y63,u1,j15,i0:1,i4:2,i18:4,i5:8,i10:10,i8:a0,i22:40`**
+  (180 MB/s on the bus), 10 clean `y` values (`y59..y68`), 20,000,000 loop
+  transfers and 5,000,000 writes clean, but IO0's write window is only 2
+  taps: `j13` 1e-6, `j17` 1.8e-4. Works, without margin.
+
+80 MHz is the rate to use; 90 MHz needs better wiring on IO0 to be more
+than a lucky calibration.
+
+The rest of this section is from before that change (IO1 and IO4 not
+twisted).
+
+With a continuously running clock (`u1`) the 80 MHz setting was
 **`-i f80,l8,q1,k1,y80,u1,j18,i0:1,i2:2,i18:4,i5:8,i9:10,i8:20,i23:40,i7:80`**
 (2026-12-08): the write taps from `--wauto` (every line in the middle of
 its harvested write window, see "First run at 80 MHz"), and `y80`, which
@@ -1756,7 +1843,16 @@ above), 80 MHz is clean in both directions with CLK running continuously
 too (1,000,000 loop transfers).
 With the stalled clock, 80 MHz is the realistic limit of this setup. 90 MHz (`k1 y64`) may or may
 not work depending on the wiring: it passed 2 x 10000 random lines, but
-the loop test found 1.8e-4 errors per transfer. Settings for every rate
+the loop test found 1.8e-4 errors per transfer.
+
+Update 2026-12-08: with IO1 and IO4 each twisted with a GND wire as well,
+and continuous CLK (`u1`) with calibrated write taps, `autocal.py` found
+**80 MHz clean with margin** (44 clean `y` values, 20,000,000 loop
+transfers and 5,000,000 writes clean, `y` ±2 and `j` ±2 clean), and
+**90 MHz clean in verification but without write margin** (IO0's write
+window 2 taps wide). See "Second run: IO1 and IO4 twisted with GND".
+Each GND wire twisted with the worst line moved the limit up: the ground
+return limits this setup. Settings for every rate
 tried: "Recommended settings per CLK rate" above. For another rate, start at
 `y = 10500 / f(MHz) - 54` and sweep. The higher rates need a proper board,
 not other settings.
