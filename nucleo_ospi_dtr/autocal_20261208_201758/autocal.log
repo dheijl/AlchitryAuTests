@@ -1,188 +1,0 @@
-autocal 2026-12-08 20:17:58: rates [75, 80], output in autocal_20261208_201758/
-
-######## basics: 1000 loop transfers at 10 MHz
-Nucleo CLK: requested 10 MHz, kernel clock 20.000 MHz / 2 = 10.000 MHz
-Nucleo Bus: 8 line(s) DTR, 8 dummy cycles, DQS on, delay block y64 k1 (tap 1, unit 63, not calibrated), warmup 196 bytes, write fox, fill 32-bit
-Nucleo LOOP: 1000 transfers of 256 bytes, seed 1, 8 line(s), mode loop
-1000/1000 transfers, 0 bad, 24,390/s, 12.49 MB/s  
-
-######## 75 MHz: PRBS read window from y86
-Nucleo CLK: requested 75 MHz, kernel clock 150.000 MHz / 2 = 75.000 MHz
-Nucleo Bus: 8 line(s) DTR, 8 dummy cycles, DQS on, delay block y86 k1 (tap 1, unit 85, not calibrated), warmup 196 bytes, write fox, fill 32-bit
-Nucleo CAL: k1, y1..y128, 5000 PRBS reads of 256 bytes per y, 8 line(s), 75 MHz, DQS on          
-calibrating: y1  calibrating: y2  calibrating: y3  calibrating: y4  calibrating: y5  calibrating: y6  calibrating: y7  calibrating: y8  calibrating: y9  calibrating: y10  calibrating: y11  calibrating: y12  calibrating: y13  calibrating: y14  calibrating: y15  calibrating: y16  calibrating: y17  calibrating: y18  calibrating: y19  calibrating: y20  calibrating: y21  calibrating: y22  calibrating: y23  calibrating: y24  calibrating: y25  calibrating: y26  calibrating: y27  calibrating: y28  calibrating: y29  calibrating: y30  calibrating: y31  calibrating: y32  calibrating: y33  calibrating: y34  calibrating: y35  calibrating: y36  calibrating: y37  calibrating: y38  calibrating: y39  calibrating: y40  calibrating: y41  calibrating: y42  calibrating: y43  calibrating: y44  calibrating: y45  calibrating: y46  calibrating: y47  calibrating: y48  calibrating: y49  calibrating: y50  calibrating: y51  calibrating: y52  calibrating: y53  calibrating: y54  calibrating: y55  calibrating: y56  calibrating: y57  calibrating: y58  calibrating: y59  calibrating: y60  calibrating: y61  calibrating: y62  calibrating: y63  calibrating: y64  calibrating: y65  calibrating: y66  calibrating: y67  calibrating: y68  calibrating: y69  calibrating: y70  calibrating: y71  calibrating: y72  calibrating: y73  calibrating: y74  calibrating: y75  calibrating: y76  calibrating: y77  calibrating: y78  calibrating: y79  calibrating: y80  calibrating: y81  calibrating: y82  calibrating: y83  calibrating: y84  calibrating: y85  calibrating: y86  calibrating: y87  calibrating: y88  calibrating: y89  calibrating: y90  calibrating: y91  calibrating: y92  calibrating: y93  calibrating: y94  calibrating: y95  calibrating: y96  calibrating: y97  calibrating: y98  calibrating: y99  calibrating: y100  calibrating: y101  calibrating: y102  calibrating: y103  calibrating: y104  calibrating: y105  calibrating: y106  calibrating: y107  calibrating: y108  calibrating: y109  calibrating: y110  calibrating: y111  calibrating: y112  calibrating: y113  calibrating: y114  calibrating: y115  calibrating: y116  calibrating: y117  calibrating: y118  calibrating: y119  calibrating: y120  calibrating: y121  calibrating: y122  calibrating: y123  calibrating: y124  calibrating: y125  calibrating: y126  calibrating: y127  calibrating: y128                                  y   1.. 32  ################################
-  y  33.. 64  #############8#662323.2.1.......
-  y  65.. 96  ................................
-  y  97..128  ..1..2126#######################
-Nucleo CAL: clean y58..y98 (41 values) at k1, set y78
-Nucleo Bus: 8 line(s) DTR, 8 dummy cycles, DQS on, delay block y78 k1 (tap 1, unit 77, not calibrated), warmup 196 bytes, write fox, fill 32-bit
-
-######## 75 MHz: write taps (--wauto), pass 1
-== wauto: PRBS write window, 10000 writes per s
-Nucleo CALW: s-31..s31 (data tap - CLK tap), 10000 PRBS writes of 256 bytes per s, 8 line(s), 75 MHz, fill 32-bit, per line          
-calibrating: s-31  calibrating: s-30  calibrating: s-29  calibrating: s-28  calibrating: s-27  calibrating: s-26  calibrating: s-25  calibrating: s-24  calibrating: s-23  calibrating: s-22  calibrating: s-21  calibrating: s-20  calibrating: s-19  calibrating: s-18  calibrating: s-17  calibrating: s-16  calibrating: s-15  calibrating: s-14  calibrating: s-13  calibrating: s-12  calibrating: s-11  calibrating: s-10  calibrating: s-9  calibrating: s-8  calibrating: s-7  calibrating: s-6  calibrating: s-5  calibrating: s-4  calibrating: s-3  calibrating: s-2  calibrating: s-1  calibrating: s0  calibrating: s1  calibrating: s2  calibrating: s3  calibrating: s4  calibrating: s5  calibrating: s6  calibrating: s7  calibrating: s8  calibrating: s9  calibrating: s10  calibrating: s11  calibrating: s12  calibrating: s13  calibrating: s14  calibrating: s15  calibrating: s16  calibrating: s17  calibrating: s18  calibrating: s19  calibrating: s20  calibrating: s21  calibrating: s22  calibrating: s23  calibrating: s24  calibrating: s25  calibrating: s26  calibrating: s27  calibrating: s28  calibrating: s29  calibrating: s30  calibrating: s31  Nucleo: Au input delay taps IO0..IO7: 0 3 17 6 8 9 19 7, CLK: 18          
-                                s      -31                            0                             31
-  any    #########.............124445###################################
-  IO0    #####8................124445###################################
-  IO1    ######......................1328###############################
-  IO2    ..............................................................8
-  IO3    #####..............................35##########################
-  IO4    ########9..........................17##########################
-  IO5    #########............................4#########################
-  IO6    ###............................................................
-  IO7    #####2..............................438########################
-Nucleo CALW: all lines clean s-22..s-10 (13 values)
-Nucleo CALW: IO0 clean s-25..s-10 (16 values), middle s-18
-Nucleo CALW: IO1 clean s-25..s-4 (22 values), middle s-15
-Nucleo CALW: IO2 clean s-31..s30 (62 values), middle s-1
-Nucleo CALW: IO3 clean s-26..s3 (30 values), middle s-12
-Nucleo CALW: IO4 clean s-22..s3 (26 values), middle s-10
-Nucleo CALW: IO5 clean s-22..s5 (28 values), middle s-9
-Nucleo CALW: IO6 clean s-28..s31 (60 values), middle s1
-Nucleo CALW: IO7 clean s-25..s4 (30 values), middle s-11
-Nucleo CALW: set CLK tap 18, data taps 0 3 17 6 8 9 19 7 (-i j18,i0:1,i3:2,i17:4,i6:8,i8:10,i9:20,i19:40,i7:80), a run reaches the end of the sweep: its real middle may lie beyond
-== wauto: PRBS windows IO0 s-25..s-10, IO1 s-25..s-4, IO2 s-31..s30, IO3 s-26..s3, IO4 s-22..s3, IO5 s-22..s5, IO6 s-28..s31, IO7 s-25..s4
-== wauto round 1, early edge
-harvest at IO0 s-9 IO1 s-3 IO2 s31 IO3 s4 IO4 s4 IO5 s6 IO6 s32 IO7 s5 (j9,i0:1,i6:2,i31:44,i13:18,i15:20,i14:80, a data tap was limited to 31; seed 826412453, up to 1,000,000 writes, 100 failures):
-56934/1000000 transfers, 79 bad, 56,764/s, 14.53 MB/s  
-stopping: 100 bad transfers (max errors)
-70989/1000000 transfers, 101 bad, 56,565/s, 14.48 MB/s  
-  101 bad of 70,989, 1 in 702, 101 new
-== wauto round 1, late edge
-harvest at IO0 s-26 IO1 s-26 IO2 s-32 IO3 s-27 IO4 s-23 IO5 s-23 IO6 s-29 IO7 s-26 (j31,i5:83,i0:4,i4:8,i8:30,i2:40; seed 826412454, up to 1,000,000 writes, 100 failures):
-
-stopping: 100 bad transfers (max errors)
-7838/1000000 transfers, 101 bad, 10,521/s, 2.69 MB/s  
-  101 bad of 7,838, 1 in 77, 101 new
-== wauto round 1: replay of 202 transfers
-Nucleo CALW: s-31..s31 (data tap - CLK tap), 50 writes of each of 202 harvested PRBS transfers of 256 bytes per s, 8 line(s), 75 MHz, fill 32-bit, per line          
-calibrating: s-31  calibrating: s-30  calibrating: s-29  calibrating: s-28  calibrating: s-27  calibrating: s-26  calibrating: s-25  calibrating: s-24  calibrating: s-23  calibrating: s-22  calibrating: s-21  calibrating: s-20  calibrating: s-19  calibrating: s-18  calibrating: s-17  calibrating: s-16  calibrating: s-15  calibrating: s-14  calibrating: s-13  calibrating: s-12  calibrating: s-11  calibrating: s-10  calibrating: s-9  calibrating: s-8  calibrating: s-7  calibrating: s-6  calibrating: s-5  calibrating: s-4  calibrating: s-3  calibrating: s-2  calibrating: s-1  calibrating: s0  calibrating: s1  calibrating: s2  calibrating: s3  calibrating: s4  calibrating: s5  calibrating: s6  calibrating: s7  calibrating: s8  calibrating: s9  calibrating: s10  calibrating: s11  calibrating: s12  calibrating: s13  calibrating: s14  calibrating: s15  calibrating: s16  calibrating: s17  calibrating: s18  calibrating: s19  calibrating: s20  calibrating: s21  calibrating: s22  calibrating: s23  calibrating: s24  calibrating: s25  calibrating: s26  calibrating: s27  calibrating: s28  calibrating: s29  calibrating: s30  calibrating: s31  Nucleo: Au input delay taps IO0..IO7: 0 2 18 5 8 8 19 6, CLK: 18          
-                                s      -31                            0                             31
-  any    ##########...........##########################################
-  IO0    ######...............##########################################
-  IO1    ######...................######################################
-  IO2    #.............................................................#
-  IO3    #####...........................2##############################
-  IO4    #########3.......................1#############################
-  IO5    ##########.......................6#############################
-  IO6    ###............................................................
-  IO7    ######...........................##############################
-Nucleo CALW: all lines clean s-21..s-11 (11 values)
-Nucleo CALW: IO0 clean s-25..s-11 (15 values), middle s-18
-Nucleo CALW: IO1 clean s-25..s-7 (19 values), middle s-16
-Nucleo CALW: IO2 clean s-30..s30 (61 values), middle s0
-Nucleo CALW: IO3 clean s-26..s0 (27 values), middle s-13
-Nucleo CALW: IO4 clean s-21..s1 (23 values), middle s-10
-Nucleo CALW: IO5 clean s-21..s1 (23 values), middle s-10
-Nucleo CALW: IO6 clean s-28..s31 (60 values), middle s1
-Nucleo CALW: IO7 clean s-25..s1 (27 values), middle s-12
-Nucleo CALW: set CLK tap 18, data taps 0 2 18 5 8 8 19 6 (-i j18,i0:1,i2:2,i18:4,i5:8,i8:30,i19:40,i6:80), a run reaches the end of the sweep: its real middle may lie beyond
-== wauto round 1: harvested windows IO0 s-25..s-11, IO1 s-25..s-7, IO2 s-30..s30, IO3 s-26..s0, IO4 s-21..s1, IO5 s-21..s1, IO6 s-28..s31, IO7 s-25..s1
-== wauto round 2, early edge
-harvest at IO0 s-10 IO1 s-6 IO2 s31 IO3 s1 IO4 s2 IO5 s2 IO6 s32 IO7 s2 (j10,i0:1,i4:2,i31:44,i11:8,i12:b0, a data tap was limited to 31; seed 826412455, up to 1,000,000 writes, 100 failures):
-90730/1000000 transfers, 5 bad, 90,730/s, 23.23 MB/s  182533/1000000 transfers, 9 bad, 91,266/s, 23.36 MB/s  273929/1000000 transfers, 14 bad, 91,310/s, 23.38 MB/s  364453/1000000 transfers, 21 bad, 91,113/s, 23.32 MB/s  453330/1000000 transfers, 32 bad, 90,666/s, 23.21 MB/s  544197/1000000 transfers, 38 bad, 90,700/s, 23.22 MB/s  635008/1000000 transfers, 44 bad, 90,715/s, 23.22 MB/s  726778/1000000 transfers, 47 bad, 90,847/s, 23.26 MB/s  817517/1000000 transfers, 53 bad, 90,835/s, 23.25 MB/s  907521/1000000 transfers, 61 bad, 90,752/s, 23.23 MB/s  999403/1000000 transfers, 64 bad, 90,855/s, 23.26 MB/s  1000000/1000000 transfers, 64 bad, 90,860/s, 23.26 MB/s  
-  64 bad of 1,000,000, 1 in 15,625, 64 new
-== wauto round 2, late edge
-harvest at IO0 s-26 IO1 s-26 IO2 s-31 IO3 s-27 IO4 s-22 IO5 s-22 IO6 s-29 IO7 s-26 (j31,i5:83,i0:4,i4:8,i9:30,i2:40; seed 826412456, up to 1,000,000 writes, 100 failures):
-
-stopping: 100 bad transfers (max errors)
-13591/1000000 transfers, 101 bad, 17,492/s, 4.48 MB/s  
-  101 bad of 13,591, 1 in 134, 101 new
-== wauto round 2: replay of 367 transfers
-Nucleo CALW: s-31..s31 (data tap - CLK tap), 50 writes of each of 367 harvested PRBS transfers of 256 bytes per s, 8 line(s), 75 MHz, fill 32-bit, per line          
-calibrating: s-31  calibrating: s-30  calibrating: s-29  calibrating: s-28  calibrating: s-27  calibrating: s-26  calibrating: s-25  calibrating: s-24  calibrating: s-23  calibrating: s-22  calibrating: s-21  calibrating: s-20  calibrating: s-19  calibrating: s-18  calibrating: s-17  calibrating: s-16  calibrating: s-15  calibrating: s-14  calibrating: s-13  calibrating: s-12  calibrating: s-11  calibrating: s-10  calibrating: s-9  calibrating: s-8  calibrating: s-7  calibrating: s-6  calibrating: s-5  calibrating: s-4  calibrating: s-3  calibrating: s-2  calibrating: s-1  calibrating: s0  calibrating: s1  calibrating: s2  calibrating: s3  calibrating: s4  calibrating: s5  calibrating: s6  calibrating: s7  calibrating: s8  calibrating: s9  calibrating: s10  calibrating: s11  calibrating: s12  calibrating: s13  calibrating: s14  calibrating: s15  calibrating: s16  calibrating: s17  calibrating: s18  calibrating: s19  calibrating: s20  calibrating: s21  calibrating: s22  calibrating: s23  calibrating: s24  calibrating: s25  calibrating: s26  calibrating: s27  calibrating: s28  calibrating: s29  calibrating: s30  calibrating: s31  Nucleo: Au input delay taps IO0..IO7: 0 2 18 5 8 7 19 5, CLK: 18          
-                                s      -31                            0                             31
-  any    ##########...........##########################################
-  IO0    ######...............##########################################
-  IO1    #######..................######################################
-  IO2    #.............................................................#
-  IO3    #####...........................###############################
-  IO4    #########4.......................##############################
-  IO5    ##########.....................3###############################
-  IO6    ###............................................................
-  IO7    ######..........................###############################
-Nucleo CALW: all lines clean s-21..s-11 (11 values)
-Nucleo CALW: IO0 clean s-25..s-11 (15 values), middle s-18
-Nucleo CALW: IO1 clean s-24..s-7 (18 values), middle s-16
-Nucleo CALW: IO2 clean s-30..s30 (61 values), middle s0
-Nucleo CALW: IO3 clean s-26..s0 (27 values), middle s-13
-Nucleo CALW: IO4 clean s-21..s1 (23 values), middle s-10
-Nucleo CALW: IO5 clean s-21..s-1 (21 values), middle s-11
-Nucleo CALW: IO6 clean s-28..s31 (60 values), middle s1
-Nucleo CALW: IO7 clean s-25..s0 (26 values), middle s-13
-Nucleo CALW: set CLK tap 18, data taps 0 2 18 5 8 7 19 5 (-i j18,i0:1,i2:2,i18:4,i5:88,i8:10,i7:20,i19:40), a run reaches the end of the sweep: its real middle may lie beyond
-== wauto round 2: harvested windows IO0 s-25..s-11, IO1 s-24..s-7, IO2 s-30..s30, IO3 s-26..s0, IO4 s-21..s1, IO5 s-21..s-1, IO6 s-28..s31, IO7 s-25..s0
-== wauto round 3, early edge
-harvest at IO0 s-10 IO1 s-6 IO2 s31 IO3 s1 IO4 s2 IO5 s0 IO6 s32 IO7 s1 (j10,i0:1,i4:2,i31:44,i11:88,i12:10,i10:20, a data tap was limited to 31; seed 826412457, up to 1,000,000 writes, 72 failures):
-89367/1000000 transfers, 9 bad, 89,367/s, 22.88 MB/s  181714/1000000 transfers, 11 bad, 90,857/s, 23.26 MB/s  274795/1000000 transfers, 11 bad, 91,598/s, 23.45 MB/s  366948/1000000 transfers, 13 bad, 91,737/s, 23.48 MB/s  458879/1000000 transfers, 16 bad, 91,776/s, 23.49 MB/s  551960/1000000 transfers, 16 bad, 91,993/s, 23.55 MB/s  643882/1000000 transfers, 19 bad, 91,983/s, 23.55 MB/s  735788/1000000 transfers, 22 bad, 91,974/s, 23.55 MB/s  827000/1000000 transfers, 27 bad, 91,889/s, 23.52 MB/s  920081/1000000 transfers, 27 bad, 92,008/s, 23.55 MB/s  1000000/1000000 transfers, 32 bad, 91,920/s, 23.53 MB/s  
-  32 bad of 1,000,000, 1 in 31,250, 32 new
-== wauto round 3, late edge
-harvest at IO0 s-26 IO1 s-25 IO2 s-31 IO3 s-27 IO4 s-22 IO5 s-22 IO6 s-29 IO7 s-26 (j31,i5:81,i6:2,i0:4,i4:8,i9:30,i2:40; seed 826412458, up to 1,000,000 writes, 56 failures):
-
-stopping: 56 bad transfers (max errors)
-9348/1000000 transfers, 57 bad, 21,102/s, 5.40 MB/s  
-  57 bad of 9,348, 1 in 164, 57 new
-== wauto round 3: replay of 456 transfers
-Nucleo CALW: s-31..s31 (data tap - CLK tap), 50 writes of each of 456 harvested PRBS transfers of 256 bytes per s, 8 line(s), 75 MHz, fill 32-bit, per line          
-calibrating: s-31  calibrating: s-30  calibrating: s-29  calibrating: s-28  calibrating: s-27  calibrating: s-26  calibrating: s-25  calibrating: s-24  calibrating: s-23  calibrating: s-22  calibrating: s-21  calibrating: s-20  calibrating: s-19  calibrating: s-18  calibrating: s-17  calibrating: s-16  calibrating: s-15  calibrating: s-14  calibrating: s-13  calibrating: s-12  calibrating: s-11  calibrating: s-10  calibrating: s-9  calibrating: s-8  calibrating: s-7  calibrating: s-6  calibrating: s-5  calibrating: s-4  calibrating: s-3  calibrating: s-2  calibrating: s-1  calibrating: s0  calibrating: s1  calibrating: s2  calibrating: s3  calibrating: s4  calibrating: s5  calibrating: s6  calibrating: s7  calibrating: s8  calibrating: s9  calibrating: s10  calibrating: s11  calibrating: s12  calibrating: s13  calibrating: s14  calibrating: s15  calibrating: s16  calibrating: s17  calibrating: s18  calibrating: s19  calibrating: s20  calibrating: s21  calibrating: s22  calibrating: s23  calibrating: s24  calibrating: s25  calibrating: s26  calibrating: s27  calibrating: s28  calibrating: s29  calibrating: s30  calibrating: s31  Nucleo: Au input delay taps IO0..IO7: 0 2 18 4 8 7 20 5, CLK: 18          
-                                s      -31                            0                             31
-  any    ##########..........###########################################
-  IO0    ######1.............###########################################
-  IO1    #######..................######################################
-  IO2    #.............................................................#
-  IO3    #####..........................################################
-  IO4    #########6.......................##############################
-  IO5    ##########.....................3###############################
-  IO6    ###9...........................................................
-  IO7    ######..........................###############################
-Nucleo CALW: all lines clean s-21..s-12 (10 values)
-Nucleo CALW: IO0 clean s-24..s-12 (13 values), middle s-18
-Nucleo CALW: IO1 clean s-24..s-7 (18 values), middle s-16
-Nucleo CALW: IO2 clean s-30..s30 (61 values), middle s0
-Nucleo CALW: IO3 clean s-26..s-1 (26 values), middle s-14
-Nucleo CALW: IO4 clean s-21..s1 (23 values), middle s-10
-Nucleo CALW: IO5 clean s-21..s-1 (21 values), middle s-11
-Nucleo CALW: IO6 clean s-27..s31 (59 values), middle s2
-Nucleo CALW: IO7 clean s-25..s0 (26 values), middle s-13
-Nucleo CALW: set CLK tap 18, data taps 0 2 18 4 8 7 20 5 (-i j18,i0:1,i2:2,i18:4,i4:8,i8:10,i7:20,i20:40,i5:80), a run reaches the end of the sweep: its real middle may lie beyond
-== wauto round 3: harvested windows IO0 s-24..s-12, IO1 s-24..s-7, IO2 s-30..s30, IO3 s-26..s-1, IO4 s-21..s1, IO5 s-21..s-1, IO6 s-27..s31, IO7 s-25..s0
-== wauto round 4, early edge
-harvest at IO0 s-11 IO1 s-6 IO2 s31 IO3 s0 IO4 s2 IO5 s0 IO6 s32 IO7 s1 (j11,i0:1,i5:2,i31:44,i11:28,i13:10,i12:80, a data tap was limited to 31; seed 826412459, up to 1,000,000 writes, 28 failures):
-92504/1000000 transfers, 1 bad, 92,504/s, 23.68 MB/s  184306/1000000 transfers, 4 bad, 92,153/s, 23.59 MB/s  276411/1000000 transfers, 6 bad, 92,137/s, 23.59 MB/s  368981/1000000 transfers, 7 bad, 92,245/s, 23.61 MB/s  461727/1000000 transfers, 8 bad, 92,345/s, 23.64 MB/s  554009/1000000 transfers, 10 bad, 92,335/s, 23.64 MB/s  646283/1000000 transfers, 12 bad, 92,326/s, 23.64 MB/s  737038/1000000 transfers, 18 bad, 92,130/s, 23.59 MB/s  829561/1000000 transfers, 20 bad, 92,173/s, 23.60 MB/s  920723/1000000 transfers, 25 bad, 92,072/s, 23.57 MB/s  
-stopping: 28 bad transfers (max errors)
-957871/1000000 transfers, 28 bad, 91,988/s, 23.55 MB/s  
-  28 bad of 957,871, 1 in 34,209, 28 new
-== wauto round 4, late edge
-harvest at IO0 s-25 IO1 s-25 IO2 s-31 IO3 s-27 IO4 s-22 IO5 s-22 IO6 s-28 IO7 s-26 (j31,i6:3,i0:4,i4:8,i9:30,i3:40,i5:80; seed 826412460, up to 1,000,000 writes, 14 failures):
-
-stopping: 14 bad transfers (max errors)
-5341/1000000 transfers, 15 bad, 40,158/s, 10.28 MB/s  
-  15 bad of 5,341, 1 in 356, 15 new
-== wauto round 4: replay of 499 transfers
-Nucleo CALW: s-31..s31 (data tap - CLK tap), 50 writes of each of 499 harvested PRBS transfers of 256 bytes per s, 8 line(s), 75 MHz, fill 32-bit, per line          
-calibrating: s-31  calibrating: s-30  calibrating: s-29  calibrating: s-28  calibrating: s-27  calibrating: s-26  calibrating: s-25  calibrating: s-24  calibrating: s-23  calibrating: s-22  calibrating: s-21  calibrating: s-20  calibrating: s-19  calibrating: s-18  calibrating: s-17  calibrating: s-16  calibrating: s-15  calibrating: s-14  calibrating: s-13  calibrating: s-12  calibrating: s-11  calibrating: s-10  calibrating: s-9  calibrating: s-8  calibrating: s-7  calibrating: s-6  calibrating: s-5  calibrating: s-4  calibrating: s-3  calibrating: s-2  calibrating: s-1  calibrating: s0  calibrating: s1  calibrating: s2  calibrating: s3  calibrating: s4  calibrating: s5  calibrating: s6  calibrating: s7  calibrating: s8  calibrating: s9  calibrating: s10  calibrating: s11  calibrating: s12  calibrating: s13  calibrating: s14  calibrating: s15  calibrating: s16  calibrating: s17  calibrating: s18  calibrating: s19  calibrating: s20  calibrating: s21  calibrating: s22  calibrating: s23  calibrating: s24  calibrating: s25  calibrating: s26  calibrating: s27  calibrating: s28  calibrating: s29  calibrating: s30  calibrating: s31  Nucleo: Au input delay taps IO0..IO7: 0 2 18 4 8 7 20 5, CLK: 18          
-                                s      -31                            0                             31
-  any    ##########..........###########################################
-  IO0    ######1.............###########################################
-  IO1    #######..................######################################
-  IO2    #.............................................................#
-  IO3    #####..........................################################
-  IO4    #########3.......................##############################
-  IO5    ##########.....................6###############################
-  IO6    ###4...........................................................
-  IO7    ######.........................################################
-Nucleo CALW: all lines clean s-21..s-12 (10 values)
-Nucleo CALW: IO0 clean s-24..s-12 (13 values), middle s-18
-Nucleo CALW: IO1 clean s-24..s-7 (18 values), middle s-16
-Nucleo CALW: IO2 clean s-30..s30 (61 values), middle s0
-Nucleo CALW: IO3 clean s-26..s-1 (26 values), middle s-14
-Nucleo CALW: IO4 clean s-21..s1 (23 values), middle s-10
-Nucleo CALW: IO5 clean s-21..s-1 (21 values), middle s-11
-Nucleo CALW: IO6 clean s-27..s31 (59 values), middle s2
-Nucleo CALW: IO7 clean s-25..s-1 (25 values), middle s-13
-Nucleo CALW: set CLK tap 18, data taps 0 2 18 4 8 7 20 5 (-i j18,i0:1,i2:2,i18:4,i4:8,i8:10,i7:20,i20:40,i5:80), a run reaches the end of the sweep: its real middle may lie beyond
-== wauto round 4: harvested windows IO0 s-24..s-12, IO1 s-24..s-7, IO2 s-30..s30, IO3 s-26..s-1, IO4 s-21..s1, IO5 s-21..s-1, IO6 s-27..s31, IO7 s-25..s-1
-== wauto: 499 harvested transfers (new ones in autocal_20261208_201758/w75.txt)
-== wauto: final replay 1/3, 200 writes each
-Nucleo CALW: s-31..s31 (data tap - CLK tap), 200 writes of each of 499 harvested PRBS transfers of 256 bytes per s, 8 line(s), 75 MHz, fill 32-bit, per line          
-calibrating: s-31  calibrating: s-30  calibrating: s-29  

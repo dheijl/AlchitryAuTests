@@ -17,6 +17,11 @@ nucleo_ospi/.Xil/**
 nucleo_ospi_dtr/vivado/**
 nucleo_ospi_dtr/sim/work/**
 nucleo_ospi_dtr/.Xil/**
+# autocal.py run output (log, report, harvest files); copy what's worth keeping out of it
+nucleo_ospi_dtr/autocal_*/
+# loop_test.py's default --save / --wsave names (named files are kept on purpose)
+nucleo_ospi_dtr/harvest_*.txt
+nucleo_ospi_dtr/wharvest_*.txt
 
 # Alchitry Labs project lock files
 .*.lock
