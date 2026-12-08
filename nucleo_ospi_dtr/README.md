@@ -1315,6 +1315,130 @@ The files in this directory (80 MHz, setup C with the CLK twist,
 They are the data behind the table above and are needed to reproduce it;
 `--auto` itself doesn't need them.
 
+### Automatic write calibration (`--wauto`, 2026-12-08)
+
+The write counterpart of `--auto`. `--wcalibrate` finds each line's write
+window with PRBS writes only, so its edges may be as optimistic as the
+PRBS read edges were (`y59..y89` against `y78..y82` harvested).
+`./loop_test.py --wauto --cal-only -i f80,l8,q1,k1,y80,u1`:
+
+1. **PRBS window per line**: `cw<n>` with `--wcalibrate N` writes per `s`
+   (default 10,000), as before.
+2. **Harvest at the edges**: PRBS writes (`m2`, the Au checks them, so a
+   failure is a real write error, unlike the loop test's `WRITE` class)
+   with **every line just outside its own window at once**: the early
+   edge puts each line at `s` = its last clean `s` + 1, the late edge at
+   its first clean `s` - 1 (taps as `cw<n>` sets them: CLK = minus the
+   smallest `s`, data tap = `s` + CLK). Up to 100 failing writes per edge
+   (`--wauto-xfers` writes at most, default 1,000,000); in round 1 an edge
+   that finds nothing moves up to 3 steps further out. Only `WRITE`
+   errors are kept (`SEED`, `STATUS` are not).
+3. **Replay** (`cwh<n>`, 50 writes of each harvested transfer per `s`):
+   the same sweep as `cw<n>` with the harvested data, new windows per
+   line; their edges are harvested next, until a round finds nothing new
+   (at most 4 rounds).
+4. **Final replays**: `--auto-repeats` (default 3) with `--wauto-writes`
+   (default 200) writes of each transfer per `s`. Each line gets the
+   middle of its longest run of `s` clean in the PRBS sweep and in every
+   final replay; the taps are set and printed as `-i` values.
+
+Then recalibrate `y` (`j` moves the read window): `--wauto --auto` does
+both in that order, and `--auto` prints the full `-i` line with the new
+taps and `y`. Like `--wcalibrate`, it reads the Au's status after every
+write, so the `y` in `-i` must already work for reads.
+
+Write harvest files work like the read ones ("Harvest files"), but with
+their own options so the two can't mix: new transfers go to `--wsave
+FILE` (default `wharvest_<date>_<time>.txt`), old ones are replayed only
+when named with `--wharvest FILE`. Each line is a `prbs` transfer (seed
+and index of an `m2` run); the note after `WRITE` is the `-i` taps it
+failed at. Loop transfers can't be used: the Au can only check PRBS data.
+
+#### First run at 80 MHz (2026-12-08)
+
+`./loop_test.py --wauto --cal-only -i f80,l8,q1,k1,y80,u1` (setup C with
+the CLK twist), 501 transfers harvested
+(`wharvest_20261208_194046.txt`). Clean windows of `s` per line:
+
+| line | PRBS (10,000 per `s`) | clean in all 3 final replays | middle | was (`j17,i2:fe,i4:30`) |
+| ---- | --------------------- | ---------------------------- | ------ | ----------------------- |
+| IO0  | `s-21..s-13`          | `s-20..s-16` (5)             | `s-18` | `s-17`                  |
+| IO1  | `s-20..s-8`           | `s-19..s-12` (8)             | `s-16` | `s-15`                  |
+| IO2  | `s-27..s28`           | `s-26..s27` (54)             | `s0`   | `s-15`                  |
+| IO3  | `s-22..s-2`           | `s-20..s-6` (15)             | `s-13` | `s-15`                  |
+| IO4  | `s-18..s1`            | `s-16..s-2` (15)             | `s-9`  | `s-13`                  |
+| IO5  | `s-17..s1`            | `s-16..s-3` (14)             | `s-10` | `s-13`                  |
+| IO6  | `s-23..s31`           | `s-21..s31` (53)             | `s5`   | `s-15`                  |
+| IO7  | `s-22..s1`            | `s-19..s-3` (17)             | `s-11` | `s-15`                  |
+
+Result: **`j18,i0:1,i2:2,i18:4,i5:8,i9:10,i8:20,i23:40,i7:80`** (CLK tap
+18, data taps 0 2 18 5 9 8 23 7).
+
+- **Harvesting narrows the write windows as it did the reads**, mostly
+  on the early side (larger `s`): by 3-4 steps on IO0, IO1, IO3, IO4,
+  IO5, IO7. IO0 stays the narrowest line, 5 values. The old setting
+  was still clean for all harvested transfers, but IO0 sat 1 step from
+  its early edge (now 2 on both sides).
+- **It didn't converge**: every round found new failures at the edges
+  (round 4: 1 in 36,600 writes early, 1 in 1,570 late), so it stopped
+  after 4 rounds with the list nearly full. The windows stayed the same
+  from round 2 on, so the extra transfers changed nothing. Unlike the
+  reads (nothing new in 2,000,000 transfers at `y77`/`y83`), the write
+  edges are soft.
+- **About 1 step of drift**: the third final replay had most windows 1
+  step higher than the first two, the reason the result takes what is
+  clean in all.
+- Status reads at the late edge (CLK tap 28) worked: all errors kept
+  there were `WRITE`. Harvest speed was 13,000-93,000 writes/s (lower at
+  the late edge, where most writes fail).
+
+#### Reads with the new taps (2026-12-08)
+
+`--auto --save h80_j18.txt` with the `--wauto` taps: PRBS window
+`y63..y86`, then 184 harvested transfers and **no `y` clean for all of
+them**. IO1 is clean only at `y79..y80` (`y77..y81` before the 2
+transfers harvested at `y76`); one or more transfers make IO4 fail at
+exactly `y79..y81`, clean on both sides (`y78`, `y82..y97`): not an
+early or late edge, more like ringing or crosstalk hitting the middle of
+the bit for one data pattern.
+
+- **The taps are not the cause**: the same 184 transfers replayed with the
+  old taps (`j17,i2:fe,i4:30`, `--hcalibrate 1000`) give the same map
+  (IO1 bad `y30..y78`, `y81..y96`; IO4 bad `y79..y81`). This harvest just
+  found worse transfers than the 335 before, which had left `y78..y82`
+  clean. `j17` -> `j18` moves the read window by less than one `y` here.
+- **Random data is far milder**: harvesting found 0 bad in 2,000,000 at
+  `y79` and 2 in 2,000,000 at `y76`.
+- **The harvest counts rank `y` badly**: `--auto`'s fallback (fewest bad
+  reads in the replays) would pick `y79`, which had **2 errors in
+  20,000,000** loop transfers, both IO1 at an odd byte (`81` read as
+  `83`: IO1's early edge; one labelled `WRITE`, the same signature, so a
+  repeated read error). **`y80`: 0 in 20,000,000.** A rare transfer
+  counts as much as a common edge failure in the replays, but not in
+  random data; `autocal.py` therefore lets random runs decide between the
+  best candidates.
+
+### Everything in one run: `autocal.py` (2026-12-08, not yet on hardware)
+
+`./autocal.py --rates 70,75,80` runs the steps below on its own and ends
+with a verdict per rate: 1000 loop transfers at 10 MHz first, then per
+rate (lowest first) a PRBS read window from `y = 10500 / f - 54`,
+`--wauto` (write taps), `--auto` (read `y`), the two again if `y` moved
+more than 6, then verification: 20,000,000 random loop transfers and
+5,000,000 PRBS writes, which must both be clean for the rate to pass, and
+margin runs at `y` ±2 and `j` ±2 (1,000,000 each, only reported). If no
+`y` is clean for every harvested read transfer, the 3 best candidates each
+get 5,000,000 random loop transfers and the fewest errors wins: the
+harvest counts weigh a rare transfer like a common one (at 80 MHz the
+fallback's `y79` had 2 errors in 20,000,000, both at IO1's early edge).
+Rates go up until one fails (`--keep-going` tries all); the result is
+the highest that passed, and the Nucleo and Au are left at it. Output in
+`autocal_<date>_<time>/`: `autocal.log` (everything), `report.md` (table
+and final `-i` line), `results.json`, and per rate the harvest files
+`h<f>.txt` (reads) and `w<f>.txt` (writes). Expect 30-45 minutes per
+rate. All counts are options (`--help`); `--taps` sets the Au's taps to
+start from.
+
 ### Calibrating from scratch
 
 For new wiring, another board or another CLK rate (8 lines, DQS, continuous
@@ -1336,7 +1460,9 @@ command lines one at a time and look at each result before going on.
    `./loop_test.py --wcalibrate 10000 --cal-only -i f80,l8,q1,k1,y<3>,u1`.
    It prints the result as `-i` values (`j<clk>,i<tap>:<mask>,...`); keep
    them in every later `-i`. A narrow window for one line (IO0 here) shows
-   where the wiring is worst.
+   where the wiring is worst. Or, with harvesting at the write edges too
+   (see "Automatic write calibration"):
+   `./loop_test.py --wauto --cal-only -i f80,l8,q1,k1,y<3>,u1`.
 5. **Read window (harvested)** with those taps, since `j` moves the read
    window:
    `./loop_test.py --auto --cal-only --save h<f>.txt -i f80,l8,q1,k1,y<3>,u1,<4>`.
@@ -1345,23 +1471,34 @@ command lines one at a time and look at each result before going on.
    transfers, as `h_known.txt` here); `--auto` never reads harvest files
    by itself (see "Harvest files"). Check that round 2 found nothing new
    and how many `y` values are clean in all; fewer than about 3 means the
-   rate is too high for the wiring.
+   rate is too high for the wiring. If none is, `--auto` sets the `y`
+   with the fewest bad reads in the final replays and says `NOT CLEAN`
+   (it prints the sums per `y`); check that `y` with a long random run.
 6. **Verify** at the `y` and taps found:
    `./loop_test.py -n 20000000 -i <the final -i>` (about 6 minutes at
    80 MHz) for loop transfers, and `--mode write -n 1000000` for writes
    alone. Optionally check the write margin with `--mode write` at `j` 4
    steps lower and higher (the `i` values unchanged): both should still be
-   (nearly) clean.
+   (nearly) clean. (`--wauto` has already found the real write edges.)
 
-Steps 4 and 5 can run in one command (`--wcalibrate 10000 --auto`, see
+Steps 4 and 5 can run in one command (`--wcalibrate 10000 --auto` or
+`--wauto --auto`, see
 "Which calibration sets what" below); doing them apart shows each result
 before the next step depends on it. After a change to the wiring, start
 again at step 3; after changing only `j` or `i` by hand, repeat step 5.
 
 ### Recommended settings per CLK rate
 
-With a continuously running clock (`u1`) the 80 MHz setting is
-**`-i f80,l8,q1,k1,y80,u1,i0,j17,i2:fe,i4:30`**: the middle of `y78..y82`,
+With a continuously running clock (`u1`) the 80 MHz setting is now
+**`-i f80,l8,q1,k1,y80,u1,j18,i0:1,i2:2,i18:4,i5:8,i9:10,i8:20,i23:40,i7:80`**
+(2026-12-08): the write taps from `--wauto` (every line in the middle of
+its harvested write window, see "First run at 80 MHz"), and `y80`, which
+passed 20,000,000 random loop transfers where `y79` had 2 errors (see
+"Reads with the new taps": no `y` is clean for every harvested read
+transfer at 80 MHz). 5,000,000 PRBS writes (`--mode write`) clean too.
+
+The previous setting was **`-i f80,l8,q1,k1,y80,u1,i0,j17,i2:fe,i4:30`**
+(the table below explains its values): the middle of `y78..y82`,
 the `y` values that all 335 harvested transfers leave clean (2026-12-08,
 see "Harvesting at 80 MHz" above), 2 steps from each edge; 20,000,000
 loop transfers clean (5.1 GB each way, 2026-12-08). `y81` and `y83`
@@ -1395,8 +1532,9 @@ Which calibration sets what:
   lines: `--calibrate`, `--pcalibrate`, `--hcalibrate`, `--auto`. Reads
   can't be deskewed per line (see "85 and 90 MHz").
 - **Writes** (Nucleo -> Au): the Au's `i` taps per line and its CLK tap
-  `j`: `--wcalibrate`, with PRBS writes only. Nothing harvests writes, so
-  their edges may be as optimistic as the PRBS read edges were.
+  `j`: `--wcalibrate`, with PRBS writes only, so its edges may be as
+  optimistic as the PRBS read edges were; `--wauto` adds harvesting at the
+  write edges (see "Automatic write calibration").
 - **`j` moves the read window too** (the Au's read data and DQS go out
   later), so recalibrate `y` after changing `j`: the window `y78..y82`
   holds for `j17`.
@@ -1404,7 +1542,9 @@ Which calibration sets what:
   h_known.txt --cal-only -i f80,l8,q1,k1,y80,u1`. The write calibration
   runs first and reads its results back at the `y` from `-i`, so that `y`
   must already work for reads. It prints its own `-i` values for `j` and
-  `i`; `--auto` prints the line with the new `y`.
+  `i`; `--auto` prints the line with the new `y`. The same with write
+  harvesting: `--wauto --auto` (`--wauto` instead of `--wcalibrate`;
+  then `--auto`'s line also has the new taps).
 
 These were all found with the HAL's byte-by-byte FIFO access (`u0`), so
 CLK stalled between data cycles (see the previous section). With a

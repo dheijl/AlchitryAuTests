@@ -65,12 +65,29 @@ the harvested window, and its edges are harvested next, until a round
 finds nothing new (at most 4 rounds). Then --auto-repeats replays with
 --auto-reads reads each, and y is set to the middle of the longest run of
 y values clean in the PRBS sweep and in every replay (the edges move a
-little between runs). New transfers go to --save (default
+little between runs). If no y is clean in all (the rate is at the limit
+of the wiring), a round that leaves no clean y ends the rounds, and y is
+set to the PRBS-clean y with the fewest bad reads in the final replays,
+marked NOT CLEAN: verify it with a long random run. New transfers go to --save (default
 harvest_<date>_<time>.txt); --harvest files (e.g. a known rare one) are
 replayed with them and take places in the Nucleo's 512 first. --auto
 never reads harvest files by itself: not the --save file, not any h*.txt;
 only those named with --harvest. Each harvest run uses its own seed. With --wcalibrate
 the write calibration runs first, with the y from -i.
+
+--wauto does the same for writes (README, "Automatic write calibration"):
+a per-line PRBS write window (cw<n>, --wcalibrate N, default 10000 per s),
+then PRBS writes (m2: the Au checks them, so a failure is a real write
+error) with every line just outside its own window at once, at the early
+and at the late edge; the failing ones (WRITE only) are replayed with
+cwh<n> (50 writes of each per s) for new per-line windows, whose edges are
+harvested next, until a round finds nothing new. Then --auto-repeats
+replays with --wauto-writes writes each; each line gets the middle of its
+run of s clean in the PRBS sweep and every final replay, and the taps
+are set and printed as -i values. New transfers go to --wsave (default
+wharvest_<date>_<time>.txt); only --wharvest files are replayed too
+(prbs lines only). It runs after --calibrate and before --auto; as j
+moves the read window, follow it with --auto (--wauto --auto does both).
 
 Usage:
   ./loop_test.py -n 100000 -i f100,l8,q1,y64      # 100000 transfers of 256 bytes
@@ -85,12 +102,14 @@ Usage:
   ./loop_test.py -n 1000000 --max-errors 100 --save h80.txt -i f80,...,y68   # harvest
   ./loop_test.py --hcalibrate 100 --harvest h80.txt --cal-only -i f80,...
   ./loop_test.py --auto --harvest h_known.txt -n 20000000 -i f80,...   # calibrate, then verify
+  ./loop_test.py --wauto --auto --cal-only -i f80,l8,q1,k1,y80,u1   # writes, then reads
 
 Things to know:
   - Needs the Au design with the loop opcodes (opcode + 0x10, see
     src/ospi_peripheral.sv) and Nucleo_OSPI_DTR with r<n>; --mode
     read/write and --calibrate need the PRBS opcodes and m<n>/c<n>;
-    --wcalibrate (and i<n>, j<n> in -i) the input/CLK delay opcode and cw<n>.
+    --wcalibrate (and i<n>, j<n> in -i) the input/CLK delay opcode and cw<n>;
+    --wauto also cwh<n>.
   - -i takes the same settings as serial_test.py (f, l, q, d, y, k, w, u,
     i, j; e has no effect here). Without -i the Nucleo keeps its current settings.
   - --length must be even (2..256), as for the Nucleo's other DTR transfers.
@@ -100,13 +119,14 @@ Things to know:
 """
 
 import argparse
+import contextlib
 import re
 import sys
 import time
 
-from serial_test import find_port, nucleo_init, parse_init
-
 import serial
+
+from serial_test import find_port, nucleo_init, parse_init
 
 FIRMWARE = "Nucleo_OSPI_DTR"
 LEN_EVEN = True             # DTR: the Nucleo takes even lengths only
@@ -147,6 +167,7 @@ CAL_KINDS = {
     "pattern": {"cmd": "cp", "tag": "CAL",  "name": "y",   "lo": 1, "hi": 128},
     "write": {"cmd": "cw", "tag": "CALW", "name": "s",   "lo": -31, "hi": 31},
     "harvest": {"cmd": "ch", "tag": "CAL",  "name": "y",   "lo": 1, "hi": 128},
+    "wharvest": {"cmd": "cwh", "tag": "CALW", "name": "s",  "lo": -31, "hi": 31},
 }
 
 # --save: the error kinds worth keeping per mode (read errors; a loop WRITE
@@ -206,13 +227,15 @@ def map_char(b):
     return " " if b is None else "." if b == 0 else str(b) if b < 10 else "#"
 
 
-def calibrate(mcu, per_y, kind="read", want_map=False):
-    """Run c<per_y> (or cw<per_y>) on the Nucleo, print the map and its
+def calibrate(mcu, per_y, kind="read", want_map=False, want_lines=False):
+    """Run c<per_y> (or cw<per_y>, ...) on the Nucleo, print the map and its
     verdict. Returns the y (CLK tap for writes) it set, or None (no clean
-    run, or stopped); with want_map also the map {y: bad transfers}. The
-    write calibration also prints a map per IO line."""
+    run, or stopped); with want_map also the map {y: bad transfers}, with
+    want_lines also {y: [bad per IO line]} (cp, ch, cw, cwh). The write
+    calibrations also print a map per IO line."""
     ck = CAL_KINDS[kind]
     tag, name = ck["tag"], ck["name"]
+    write = tag == "CALW"
     mcu.reset_input_buffer()
     mcu.write(f"{ck['cmd']}{per_y}\n".encode())
     bad = {}
@@ -248,13 +271,13 @@ def calibrate(mcu, per_y, kind="read", want_map=False):
             print(f"\rcalibrating: {name}{y}  ", end="", flush=True)
         elif line == f"{tag} END":
             break
-        elif kind == "write" and line.startswith("CALW: set"):
+        elif write and line.startswith("CALW: set"):
             result = line
             m = re.search(r"set CLK tap (\d+)", line)
             new_y = int(m.group(1)) if m else None
-        elif kind == "write" and line.startswith(("CALW: all lines", "CALW: no common", "CALW: IO")):
+        elif write and line.startswith(("CALW: all lines", "CALW: no common", "CALW: IO")):
             info.append(line)
-        elif kind != "write" and line.startswith(f"{tag}: clean"):
+        elif not write and line.startswith(f"{tag}: clean"):
             result = line
             m = re.search(rf"set {name}(-?\d+)", line)
             new_y = int(m.group(1)) if m else None
@@ -267,7 +290,7 @@ def calibrate(mcu, per_y, kind="read", want_map=False):
         else:
             print("\rNucleo: " + line + " " * 10)
     print("\r" + " " * 30 + "\r", end="")
-    if kind == "write":
+    if write:
         # one row of 63 s values for all lines, then one per IO line in use
         lo, hi = ck["lo"], ck["hi"]
         scale = [" "] * (hi - lo + 1)      # s = -31, 0, 31 over their columns
@@ -307,6 +330,8 @@ def calibrate(mcu, per_y, kind="read", want_map=False):
         line = mcu.readline().decode(errors="replace").strip()
         if line.startswith(("Bus:", "Au input delay")):
             print("Nucleo " + line)
+    if want_lines:
+        return new_y, bad, per_line
     return (new_y, bad) if want_map else new_y
 
 
@@ -390,11 +415,11 @@ def run_transfers(mcu, count, max_errors, nbytes, width, on_err=None, quiet=Fals
     return done, errs, kinds, ms, "stopped" in f
 
 
-def clean_run(ys):
-    """The longest run of consecutive y values in ys, as (first, last), or None."""
+def clean_run(ys, lo=1, hi=128):
+    """The longest run of consecutive values lo..hi in ys, as (first, last), or None."""
     best = None
     run_a = None
-    for y in range(1, 130):
+    for y in range(lo, hi + 2):
         if y in ys:
             if run_a is None:
                 run_a = y
@@ -405,8 +430,39 @@ def clean_run(ys):
     return best
 
 
-def fmt_run(r):
-    return f"y{r[0]}..y{r[1]}" if r else "none"
+def fmt_run(r, name="y"):
+    return f"{name}{r[0]}..{name}{r[1]}" if r else "none"
+
+
+def least_bad_y(prbs_clean, finals, ranking=None):
+    """--auto's fallback when no y is clean in all: among the y clean in the
+    PRBS sweep, the one with the fewest bad reads summed over the final
+    replays (each y stops at 10 bad reads, so a sum is at most 10 per
+    replay), then the fewest in its two neighbours, then the one nearest
+    the middle of the PRBS window. Prints the sums. None if nothing to
+    choose from. ranking (a list), if given, gets all PRBS-clean y below
+    the limit, best first, as (y, bad reads)."""
+    if not prbs_clean or not finals:
+        print("== auto: no PRBS-clean y or no replays to choose from")
+        return None
+    cap = 10 * len(finals)
+
+    def total(y):
+        if y not in prbs_clean:
+            return cap
+        return min(cap, sum(min(10, hb.get(y, 10)) for hb in finals))
+
+    win = clean_run(prbs_clean)
+    mid = (win[0] + win[1]) / 2
+    key = lambda v: (total(v), total(v - 1) + total(v + 1), abs(v - mid))
+    y = min(prbs_clean, key=key)
+    if ranking is not None:
+        ranking.extend((v, total(v)) for v in sorted(prbs_clean, key=key) if total(v) < cap)
+    shown = [v for v in sorted(prbs_clean) if total(v) < cap]
+    print(f"   bad reads per y, summed over {len(finals)} final replays (10 = a replay's limit per y):")
+    print("   " + (" ".join(f"y{v}:{total(v)}" for v in shown) if shown else
+                   f"every PRBS-clean y reached the limit ({cap})"))
+    return y
 
 
 AUTO_PER_EDGE = 100             # most harvested transfers per edge and round
@@ -415,22 +471,24 @@ AUTO_STEPS = 3                  # round 1: y steps outwards when an edge finds n
 AUTO_ROUND_READS = 200          # reads per transfer and y in the replays between rounds
 
 
-def auto_calibrate(mcu, args, width, entries):
+def auto_calibrate(mcu, args, width, entries, info=None):
     """--auto: PRBS window, then harvest at its edges and replay, at the
     edges of each new window until a harvest finds nothing new, then
     --auto-repeats replays; y = the middle of the longest run of y values
     clean in the PRBS sweep and in every final replay. Returns that y, or
-    None. entries (from --harvest) are replayed too."""
+    None. entries (from --harvest) are replayed too. info (a dict), if
+    given, gets: prbs (window), clean (window clean in all, or None),
+    ranking (fallback: [(y, bad reads)], best first), harvested (count),
+    save (file name)."""
+    info = {} if info is None else info
     known = dict.fromkeys(entries)          # (source, seed, index), in order
     nbytes = 2 * args.length
     save_name = args.save or time.strftime("harvest_%Y%m%d_%H%M%S.txt")
-    try:
-        save = open(save_name, "a")
+    try:                                    # fail now, not after the PRBS sweep
+        with open(save_name, "a"):
+            pass
     except OSError as e:
         sys.exit(f"--save: {e}")
-    save.write(f"# {time.strftime('%Y-%m-%d %H:%M:%S')} --auto --length {args.length}"
-               + (f" -i {args.init}" if args.init else "") + "\n")
-    save.flush()
     seed_base = int(time.time()) & 0xFFFFFFFF  # new data in every session
     runs = 0
 
@@ -464,82 +522,324 @@ def auto_calibrate(mcu, args, width, entries):
     print("== auto: PRBS window")
     new_y, bad = calibrate(mcu, args.calibrate or 5000, "read", want_map=True)
     if new_y is None:
-        save.close()
         return None
     prbs_clean = {y for y, b in bad.items() if b == 0}
     window = clean_run(prbs_clean)
+    info["prbs"] = window
+    info["save"] = save_name
     print(f"== auto: PRBS window {fmt_run(window)}")
     edges = {"early": window[0] - 1, "late": window[1] + 1}
     active = {"early": True, "late": True}
-    for rnd in range(1, AUTO_ROUNDS + 1):
-        found = 0
-        for side, way in (("early", -1), ("late", 1)):
-            if not active[side]:
-                continue
-            room = HARV_MAX - len(known)
-            sides_left = sum(active.values())
-            cap = min(AUTO_PER_EDGE, room // sides_left if sides_left else room)
-            if cap < 1:
-                print(f"== auto: the list is full ({HARV_MAX} transfers)")
-                active = {"early": False, "late": False}
+    with open(save_name, "a") as save:
+        save.write(f"# {time.strftime('%Y-%m-%d %H:%M:%S')} --auto --length {args.length}"
+                   + (f" -i {args.init}" if args.init else "") + "\n")
+        save.flush()
+        for rnd in range(1, AUTO_ROUNDS + 1):
+            found = 0
+            for side, way in (("early", -1), ("late", 1)):
+                if not active[side]:
+                    continue
+                room = HARV_MAX - len(known)
+                sides_left = sum(active.values())
+                cap = min(AUTO_PER_EDGE, room // sides_left if sides_left else room)
+                if cap < 1:
+                    print(f"== auto: the list is full ({HARV_MAX} transfers)")
+                    active = {"early": False, "late": False}
+                    break
+                print(f"== auto round {rnd}, {side} edge")
+                y = edges[side]
+                new = []
+                for step in range(AUTO_STEPS + 1):
+                    if not 1 <= y <= 128:
+                        break
+                    new = harvest_at(y, cap)
+                    # round 1 starts at the PRBS edge: if random data fails too
+                    # rarely there, go further out; later rounds stop instead
+                    if new or rnd > 1:
+                        break
+                    y += way
+                if not new:
+                    active[side] = False
+                    print(f"   {side} edge: nothing new, done")
+                for e in new:
+                    known.setdefault(e, None)
+                found += len(new)
+            if not found or not known:
                 break
-            print(f"== auto round {rnd}, {side} edge")
-            y = edges[side]
-            new = []
-            for step in range(AUTO_STEPS + 1):
-                if not 1 <= y <= 128:
-                    break
-                new = harvest_at(y, cap)
-                # round 1 starts at the PRBS edge: if random data fails too
-                # rarely there, go further out; later rounds stop instead
-                if new or rnd > 1:
-                    break
-                y += way
-            if not new:
-                active[side] = False
-                print(f"   {side} edge: nothing new, done")
-            for e in new:
-                known.setdefault(e, None)
-            found += len(new)
-        if not found or not known:
-            break
-        print(f"== auto round {rnd}: replay of {len(known)} transfers")
-        hb = replay(AUTO_ROUND_READS)
-        window = clean_run({y for y, b in hb.items() if b == 0})
-        if window is None:
-            print("== auto: the harvested transfers leave no clean y")
-            save.close()
-            return None
-        print(f"== auto round {rnd}: harvested window {fmt_run(window)}")
-        edges = {"early": window[0] - 1, "late": window[1] + 1}
-    save.close()
+            print(f"== auto round {rnd}: replay of {len(known)} transfers")
+            hb = replay(AUTO_ROUND_READS)
+            window = clean_run({y for y, b in hb.items() if b == 0})
+            if window is None:
+                # no edges left to harvest at; the final replays still pick
+                # the least bad y
+                print("== auto: the harvested transfers leave no clean y; no more rounds")
+                break
+            print(f"== auto round {rnd}: harvested window {fmt_run(window)}")
+            edges = {"early": window[0] - 1, "late": window[1] + 1}
     print(f"== auto: {len(known)} harvested transfers (new ones in {save_name})")
 
     clean = set(prbs_clean)
     results = [f"PRBS {args.calibrate or 5000} reads: {fmt_run(clean_run(prbs_clean))}"]
+    finals = []                         # the final replays' maps {y: bad reads}
     if known:
         for r in range(1, args.auto_repeats + 1):
             print(f"== auto: final replay {r}/{args.auto_repeats}, {args.auto_reads} reads each")
             hb = replay(args.auto_reads)
+            finals.append(hb)
             ok = {y for y, b in hb.items() if b == 0}
             results.append(f"replay {r}: {fmt_run(clean_run(ok))}")
             clean &= ok
     best = clean_run(clean)
+    info["clean"] = best
+    info["harvested"] = len(known)
+    info["ranking"] = []
     print("== auto: clean windows")
     for l in results:
         print("   " + l)
     print(f"   clean in all: {fmt_run(best)}")
     if best is None:
-        return None
-    y = (best[0] + best[1]) // 2
-    send(mcu, f"y{y}")
-    width_y = best[1] - best[0] + 1
-    print(f"== auto: set y{y} ({width_y} clean values"
-          + (", narrow: little margin" if width_y < 5 else "") + ")")
+        y = least_bad_y(prbs_clean, finals, info["ranking"])
+        if y is None:
+            return None
+        send(mcu, f"y{y}")
+        print(f"== auto: NOT CLEAN: set y{y}, the y with the fewest bad reads"
+              " (see above); verify with a long random run")
+    else:
+        y = (best[0] + best[1]) // 2
+        send(mcu, f"y{y}")
+        width_y = best[1] - best[0] + 1
+        print(f"== auto: set y{y} ({width_y} clean values"
+              + (", narrow: little margin" if width_y < 5 else "") + ")")
     if args.init:
         print("   as -i: " + re.sub(r"(^|,)y\d+", rf"\1y{y}", args.init)
               if re.search(r"(^|,)y\d+", args.init) else f"   as -i: {args.init},y{y}")
     return y
+
+
+WAUTO_ROUND_WRITES = 50         # writes per transfer and s in the replays between rounds
+S_LO, S_HI = -31, 31            # skew s = data tap - CLK tap (cw<n>)
+
+
+def taps_for(svals, used):
+    """Au taps that put each line in use at its own skew s (data tap - CLK
+    tap), as cw<n> does: CLK = minus the smallest s (or 0), data = s + CLK.
+    Lines not in use get line 0's tap. Returns (clk, [8 data taps], note)."""
+    s = {k: min(max(svals[k], S_LO), S_HI) for k in used}
+    clk = max(0, -min(s.values()))
+    note = ""
+    d = []
+    for k in range(8):
+        v = s.get(k, s[used[0]]) + clk
+        if v > 31:
+            v = 31
+            note = "a data tap was limited to 31"
+        d.append(v)
+    return clk, d, note
+
+
+def taps_opts(clk, d):
+    """The taps as -i settings, as cw<n> prints them: j<clk>,i<tap>[:<mask>],..."""
+    opts = [f"j{clk}"]
+    seen = 0
+    for k in range(8):
+        if seen >> k & 1:
+            continue
+        mask = sum(1 << j for j in range(k, 8) if d[j] == d[k])
+        seen |= mask
+        opts.append(f"i{d[k]}" + ("" if mask == 0xFF else f":{mask:x}"))
+    return ",".join(opts)
+
+
+def set_taps(mcu, clk, d):
+    """Send the taps (j, then i per group) and check what the Au reports."""
+    replies = []
+    for cmd in taps_opts(clk, d).split(","):
+        replies += send(mcu, cmd)
+    rep = [l for l in replies if l.startswith("Au input delay taps")]
+    m = re.match(r"Au input delay taps IO0..IO7:((?: \d+){8}), CLK: (\d+)", rep[-1]) if rep else None
+    if not m or [int(x) for x in m.group(1).split()] != d or int(m.group(2)) != clk:
+        sys.exit("setting the Au's taps failed:\n  " + "\n  ".join(replies))
+
+
+def with_taps(init, opts):
+    """init (-i) with its j/i settings replaced by opts."""
+    keep = [x for x in (init or "").split(",") if x and not re.fullmatch(r"[ij]\d+(:[0-9A-Fa-f]+)?", x)]
+    return ",".join(keep + [opts])
+
+
+def wauto_calibrate(mcu, args, width, entries, info=None):
+    """--wauto: the write counterpart of --auto. cw<n> gives each line's
+    clean window of s; PRBS writes (m2) with every line just outside its
+    own window (all at the early or all at the late edge) harvest the
+    writes that fail there; cwh<n> replays them, giving new windows, whose
+    edges are harvested next, until a round finds nothing new. Then
+    --auto-repeats replays with --wauto-writes writes each; each line gets
+    the middle of its longest run of s clean in the PRBS sweep and every
+    final replay, and the taps are set as cw<n> would. entries (from
+    --wharvest) are replayed too. Returns the taps as -i settings, or None.
+    info (a dict), if given, gets: prbs and clean ({line: window}), mid
+    ({line: s}), harvested (count), save (file name)."""
+    info = {} if info is None else info
+    used = list(range(width)) if width in (4, 8) else [0]
+    per_s = args.wcalibrate or 10000
+    print(f"== wauto: PRBS write window, {per_s} writes per s")
+    r = calibrate(mcu, per_s, "write", want_lines=True)
+    if r[0] is None:
+        return None
+    prbs_pl = r[2]
+
+    def line_clean(pl, k):
+        return {s for s in range(S_LO, S_HI + 1) if s in pl and pl[s][k] == 0}
+
+    def windows(clean):
+        return {k: clean_run(clean[k], S_LO, S_HI) for k in used}
+
+    prbs_clean = {k: line_clean(prbs_pl, k) for k in used}
+    win = windows(prbs_clean)
+    if any(w is None for w in win.values()):
+        print("== wauto: a line has no clean s")
+        return None
+
+    known = dict.fromkeys(entries)       # (source, seed, index), in order
+    save_name = args.wsave or time.strftime("wharvest_%Y%m%d_%H%M%S.txt")
+    try:                                 # fail now, not after the PRBS sweep
+        with open(save_name, "a"):
+            pass
+    except OSError as e:
+        sys.exit(f"--wsave: {e}")
+    seed_base = (int(time.time()) ^ 0x5A5A5A5A) & 0xFFFFFFFF  # not --auto's seeds
+    runs = 0
+    send(mcu, f"m{MODES['write']}")
+
+    def harvest_at(svals, cap):
+        nonlocal runs
+        seed = (seed_base + runs) & 0xFFFFFFFF
+        runs += 1
+        clk, d, note = taps_for(svals, used)
+        set_taps(mcu, clk, d)
+        opts = taps_opts(clk, d)
+        send(mcu, f"z{seed}")
+        new = []
+
+        def on_err(idx, kind):
+            if kind == "WRITE":
+                e = ("prbs", seed, idx)
+                if e not in known and e not in new:
+                    new.append(e)
+                    save.write(f"prbs {seed} {args.length} {idx} WRITE {opts}\n")
+                    save.flush()
+
+        sv = " ".join(f"IO{k} s{svals[k]}" for k in used)
+        print(f"harvest at {sv} ({opts}{', ' + note if note else ''}; seed {seed},"
+              f" up to {args.wauto_xfers:,} writes, {cap} failures):")
+        done, errs, kinds, _, _ = run_transfers(mcu, args.wauto_xfers, cap, args.length,
+                                                width, on_err, quiet=True)
+        rate = f", 1 in {done // errs:,}" if errs else ""
+        other = ", ".join(f"{k} {v}" for k, v in kinds.items() if v and k != "write")
+        print(f"  {errs} bad of {done:,}{rate}, {len(new)} new" + (f" ({other} not kept)" if other else ""))
+        return new
+
+    def replay(writes):
+        upload_harvest(mcu, list(known))
+        r = calibrate(mcu, writes, "wharvest", want_lines=True)
+        return {k: line_clean(r[2], k) for k in used}
+
+    def edge_s(side, w):
+        return {k: (w[k][1] + 1 if side == "early" else w[k][0] - 1) for k in used}
+
+    def fmt_win(w):
+        return ", ".join(f"IO{k} {fmt_run(w[k], 's')}" for k in used)
+
+    print(f"== wauto: PRBS windows {fmt_win(win)}")
+    edges = {side: edge_s(side, win) for side in ("early", "late")}
+    active = {"early": True, "late": True}
+    try:
+        with open(save_name, "a") as save:
+            save.write(f"# {time.strftime('%Y-%m-%d %H:%M:%S')} --wauto --length {args.length}"
+                       + (f" -i {args.init}" if args.init else "") + "\n")
+            save.flush()
+            for rnd in range(1, AUTO_ROUNDS + 1):
+                found = 0
+                # larger s = earlier sampling: the early edge is above the window
+                for side, way in (("early", 1), ("late", -1)):
+                    if not active[side]:
+                        continue
+                    room = HARV_MAX - len(known)
+                    sides_left = sum(active.values())
+                    cap = min(AUTO_PER_EDGE, room // sides_left if sides_left else room)
+                    if cap < 1:
+                        print(f"== wauto: the list is full ({HARV_MAX} transfers)")
+                        active = {"early": False, "late": False}
+                        break
+                    print(f"== wauto round {rnd}, {side} edge")
+                    sv = dict(edges[side])
+                    new = []
+                    for step in range(AUTO_STEPS + 1):
+                        if all(not S_LO <= sv[k] <= S_HI for k in used):
+                            break
+                        new = harvest_at(sv, cap)
+                        # round 1 starts at the PRBS edges: if writes fail too
+                        # rarely there, go further out; later rounds stop instead
+                        if new or rnd > 1:
+                            break
+                        sv = {k: v + way for k, v in sv.items()}
+                    if not new:
+                        active[side] = False
+                        print(f"   {side} edge: nothing new, done")
+                    for e in new:
+                        known.setdefault(e, None)
+                    found += len(new)
+                if not found or not known:
+                    break
+                print(f"== wauto round {rnd}: replay of {len(known)} transfers")
+                w = windows(replay(WAUTO_ROUND_WRITES))
+                if any(x is None for x in w.values()):
+                    print("== wauto: the harvested transfers leave a line without a clean s")
+                    return None
+                print(f"== wauto round {rnd}: harvested windows {fmt_win(w)}")
+                edges = {side: edge_s(side, w) for side in ("early", "late")}
+    finally:
+        send(mcu, f"m{MODES[args.mode]}")
+        send(mcu, f"z{args.seed}")
+    print(f"== wauto: {len(known)} harvested transfers (new ones in {save_name})")
+    info.update(prbs=win, harvested=len(known), save=save_name)
+
+    clean = {k: set(prbs_clean[k]) for k in used}
+    rows = {k: [fmt_run(win[k], "s")] for k in used}
+    heads = [f"PRBS {per_s}"]
+    if known:
+        for r in range(1, args.auto_repeats + 1):
+            print(f"== wauto: final replay {r}/{args.auto_repeats}, {args.wauto_writes} writes each")
+            ok = replay(args.wauto_writes)
+            heads.append(f"replay {r}")
+            for k in used:
+                rows[k].append(fmt_run(clean_run(ok[k], S_LO, S_HI), "s"))
+                clean[k] &= ok[k]
+    best = windows(clean)
+    heads.append("clean in all")
+    print("== wauto: clean windows per line")
+    print("   " + " " * 5 + "".join(f"{h:>14s}" for h in heads) + "     middle")
+    mid = {}
+    for k in used:
+        b = best[k]
+        if b:
+            mid[k] = b[0] + (b[1] - b[0]) // 2   # as cw<n>
+        print(f"   IO{k:<3d}" + "".join(f"{x:>14s}" for x in rows[k] + [fmt_run(b, 's')])
+              + (f"   s{mid[k]} ({b[1] - b[0] + 1} values)" if b else "   -"))
+    info.update(clean=best, mid=mid)
+    if len(mid) < len(used):
+        print("== wauto: a line has no s clean in all; taps not changed by --wauto")
+        return None
+    clk, d, note = taps_for(mid, used)
+    set_taps(mcu, clk, d)
+    opts = taps_opts(clk, d)
+    narrow = [k for k in used if best[k][1] - best[k][0] + 1 < 5]
+    print(f"== wauto: set CLK tap {clk}, data taps {' '.join(map(str, d))}"
+          + (f", {note}" if note else "")
+          + (", narrow (< 5 values): " + ", ".join(f"IO{k}" for k in narrow) if narrow else ""))
+    print("   as -i: " + with_taps(args.init, opts))
+    print("   j moves the read window: recalibrate y (--auto) with these taps")
+    return opts
 
 
 def main():
@@ -586,8 +886,18 @@ def main():
                     help="with --auto: reads per harvested transfer and y in the final replays (default 2000)")
     ap.add_argument("--auto-repeats", metavar="R", type=int, default=3,
                     help="with --auto: final replays; y must be clean in all (default 3)")
+    ap.add_argument("--wauto", action="store_true",
+                    help="calibrate the Au's write taps automatically: per-line PRBS write window (--wcalibrate N writes per s, default 10000), PRBS writes harvested with every line just outside its window, replayed (cwh<n>), repeated at the new edges, then --auto-repeats final replays; each line gets the middle of what is clean in all. New transfers go to --wsave FILE (default wharvest_<date>_<time>.txt), only --wharvest files are replayed too. Runs after --calibrate, before --auto")
+    ap.add_argument("--wsave", metavar="FILE",
+                    help="with --wauto: append the newly harvested write failures to FILE (never read back)")
+    ap.add_argument("--wharvest", metavar="FILE", action="append", default=[],
+                    help="with --wauto: a file written by --wsave, replayed too (may be given more than once; the only way write harvest files are read)")
+    ap.add_argument("--wauto-xfers", metavar="N", type=int, default=1000000,
+                    help="with --wauto: PRBS writes per harvest run at most (default 1000000)")
+    ap.add_argument("--wauto-writes", metavar="N", type=int, default=200,
+                    help="with --wauto: writes per harvested transfer and s in the final replays (default 200)")
     ap.add_argument("--cal-only", action="store_true",
-                    help="with --calibrate / --wcalibrate / --pcalibrate / --hcalibrate / --auto: stop after the calibration")
+                    help="with --calibrate / --wcalibrate / --pcalibrate / --hcalibrate / --auto / --wauto: stop after the calibration")
     args = ap.parse_args()
 
     if args.count < 0:
@@ -608,9 +918,13 @@ def main():
         sys.exit("--pcontext needs --pcalibrate")
     if args.pcalibrate is not None and args.pcalibrate < 1:
         sys.exit("--pcalibrate must be 1 or more")
-    if args.cal_only and not args.auto and all(x is None for x in (
+    if args.cal_only and not args.auto and not args.wauto and all(x is None for x in (
             args.calibrate, args.wcalibrate, args.pcalibrate, args.hcalibrate)):
-        sys.exit("--cal-only needs --calibrate, --wcalibrate, --pcalibrate, --hcalibrate or --auto")
+        sys.exit("--cal-only needs --calibrate, --wcalibrate, --pcalibrate, --hcalibrate, --auto or --wauto")
+    if (args.wsave or args.wharvest) and not args.wauto:
+        sys.exit("--wsave and --wharvest go with --wauto")
+    if args.wauto and (args.wauto_xfers < 1 or args.wauto_writes < 1 or args.auto_repeats < 1):
+        sys.exit("--wauto-xfers, --wauto-writes and --auto-repeats must be 1 or more")
     if args.hcalibrate is not None and args.hcalibrate < 1:
         sys.exit("--hcalibrate must be 1 or more")
     if args.auto:
@@ -635,6 +949,20 @@ def main():
         if hlen != args.length:
             print(f"--harvest: the transfers are {hlen} bytes, using --length {hlen}")
             args.length = hlen
+    wharvest = []
+    if args.wharvest:
+        wharvest, wlen = load_harvest(args.wharvest)
+        loops = sum(1 for e in wharvest if e[0] != "prbs")
+        if loops:
+            sys.exit(f"--wharvest: {loops} transfers are loop data; the Au can only check PRBS writes")
+        if len(wharvest) > HARV_MAX:
+            print(f"--wharvest: {len(wharvest)} transfers, using the first {HARV_MAX}")
+            wharvest = wharvest[:HARV_MAX]
+        if harvest and wlen != args.length:
+            sys.exit(f"--wharvest transfers are {wlen} bytes, --harvest ones {args.length}")
+        if wlen != args.length:
+            print(f"--wharvest: the transfers are {wlen} bytes, using --length {wlen}")
+            args.length = wlen
     init_cmds = []
     if args.init:
         try:
@@ -676,23 +1004,29 @@ def main():
 
     # reads first: the write calibration reads its results back
     cal_ok = True
-    if args.calibrate is not None and not args.auto:
-        if calibrate(mcu, args.calibrate) is None:
+    if args.calibrate is not None and not args.auto and calibrate(mcu, args.calibrate) is None:
+        cal_ok = False
+        if not args.cal_only:
+            sys.exit("calibration found no clean y; not testing")
+    if args.wauto and cal_ok:
+        opts = wauto_calibrate(mcu, args, width, wharvest)
+        if opts is None:
             cal_ok = False
             if not args.cal_only:
-                sys.exit("calibration found no clean y; not testing")
-    if args.wcalibrate is not None and cal_ok:
-        if calibrate(mcu, args.wcalibrate, "write") is None:
-            cal_ok = False
-            if not args.cal_only:
-                sys.exit("write calibration found no clean skew; not testing")
+                sys.exit("automatic write calibration found no clean taps; not testing")
+        else:
+            args.init = with_taps(args.init, opts)  # for --auto's "as -i" line
+    elif args.wcalibrate is not None and cal_ok and calibrate(mcu, args.wcalibrate, "write") is None:
+        cal_ok = False
+        if not args.cal_only:
+            sys.exit("write calibration found no clean skew; not testing")
     # last: the patterns are stored with loop writes, so writes must work
     if args.pcalibrate is not None and cal_ok:
         r = send(mcu, f"g{args.pcontext}")
         if not any(l.startswith("cp context") for l in r):
             sys.exit(f"the Nucleo doesn't know g<n> (needs {FIRMWARE} with --pcontext support)")
         if args.pcontext != "0":
-            print("Nucleo " + [l for l in r if l.startswith("cp context")][0])
+            print("Nucleo " + next(l for l in r if l.startswith("cp context")))
         if calibrate(mcu, args.pcalibrate, "pattern") is None:
             cal_ok = False
             if not args.cal_only:
@@ -713,23 +1047,20 @@ def main():
     if args.cal_only:
         return 0 if cal_ok else 1
 
-    save = None
     saved = 0
+    y_now = "y?"
     if args.save:
+        try:                            # fail before the run, with a clear message
+            with open(args.save, "a"):
+                pass
+        except OSError as e:
+            sys.exit(f"--save: {e}")
         # the y the run uses (a calibration may have changed it)
         bus_now = [l for l in send(mcu, "?") if l.startswith("Bus:")]
         m = re.search(r"delay block (y\d+ k\d+|bypassed)", bus_now[-1] if bus_now else "")
         y_now = m.group(1).split()[0] if m else "y?"
-        try:
-            save = open(args.save, "a")
-        except OSError as e:
-            sys.exit(f"--save: {e}")
-        save.write(f"# {time.strftime('%Y-%m-%d %H:%M:%S')} {args.mode} -n {args.count}"
-                   f" --seed {args.seed} --length {args.length}"
-                   + (f" -i {args.init}" if args.init else "") + f" ({y_now})\n")
-        save.flush()
 
-    def save_err(idx, kind):
+    def save_err(idx, kind):            # save: the --save file (or None) of the with below
         nonlocal saved
         if save and kind in SAVE_KINDS[args.mode]:
             save.write(f"{SAVE_SOURCE[args.mode]} {args.seed} {args.length}"
@@ -739,15 +1070,20 @@ def main():
 
     # bytes per transfer: loop writes and reads them, PRBS one way only
     nbytes = (2 if args.mode.startswith("loop") else 1) * args.length
-    done, errs, kinds, ms, stopped = run_transfers(mcu, args.count, args.max_errors,
-                                                   nbytes, width, save_err)
+    with open(args.save, "a") if args.save else contextlib.nullcontext() as save:
+        if save:
+            save.write(f"# {time.strftime('%Y-%m-%d %H:%M:%S')} {args.mode} -n {args.count}"
+                       f" --seed {args.seed} --length {args.length}"
+                       + (f" -i {args.init}" if args.init else "") + f" ({y_now})\n")
+            save.flush()
+        done, errs, kinds, ms, stopped = run_transfers(mcu, args.count, args.max_errors,
+                                                       nbytes, width, save_err)
     detail = ", ".join(f"{k} {v}" for k, v in kinds.items() if v)
     way = {"loop": "each way", "loopprbs": "each way", "read": "read", "write": "written"}[args.mode]
     print(f"{done - errs}/{done} transfers OK" + (f" ({detail})" if detail else "")
           + f", {done * args.length:,} bytes {way} in {ms / 1000:.1f} s"
           + (", stopped early" if stopped else ""))
-    if save:
-        save.close()
+    if args.save:
         print(f"{saved} failing transfers appended to {args.save}")
     return 1 if errs else 0
 
