@@ -1209,15 +1209,141 @@ million transfers. Practical options are long runs (as done for `y81`),
 or **harvesting**: run random transfers at a `y` just outside the PRBS
 window, where the rare patterns fail far more often, keep the transfers
 that fail, and calibrate by replaying them. That adapts to any board
-without knowing the physics (not built yet). On a board with matched
+without knowing the physics (`loop_test.py --save` keeps the failing
+transfers, `--hcalibrate --harvest` replays them with the Nucleo's
+`h<seed>:<i>` / `ch<n>`; `--auto` runs the whole sequence, see the
+script's docstring; results below). On a board with matched
 traces over a ground plane, couplings like this should be much weaker,
 and PRBS calibration may well be enough.
+
+#### Harvesting at 80 MHz (2026-12-08)
+
+Settings `-i f80,l8,q1,k1,y..,u1,i0,j17,i2:fe,i4:30`. Clean `y` per set of
+transfers (2000 reads of each transfer per `y` unless noted):
+
+| set                                                          | transfers | early edge (last bad `y`)        | late edge (first bad `y`) | clean       |
+| ------------------------------------------------------------ | --------- | -------------------------------- | ------------------------- | ----------- |
+| PRBS reads (5000 per `y`)                                    | -         | `y58..y62` (sparse)              | `y90`                     | `y59..y89`  |
+| seed 1 transfer 4366010 (`h_known.txt`)                      | 1         | `y78..y81`, varies between runs  | `y105`                    | `y82..y104` |
+| manual harvest at `y62` (29) and `y93` (128) (`h80.txt`)      | 157       | `y73` (IO1)                      | `y85..y86` (IO1)          | `y78..y85`  |
+| `--auto`, harvest at `y58` (100) and `y90` (77) (`h_auto.txt`) | 177       | `y78` (IO1)                      | `y84` (IO1, IO4)          | `y79..y83`  |
+| **all three together**                                       | 335       | `y77` (IO1)                      | `y83` (IO1, 2 in 670,000) | **`y78..y82`** |
+
+- **Harvesting is fast.** Just outside the PRBS window one random
+  transfer in about 15,000-35,000 fails at the early edge (`y58`, `y62`)
+  and one in 2,300-17,000 at the late edge (`y90`, `y93`). At a good `y`
+  the same failures take millions of transfers to show up.
+- **The early edge fails in odd bytes, the late edge in even bytes**, one
+  bit each. Early: mostly IO1 reading a 1 where a 0 was sent, the crosstalk
+  class above (one failed at byte 171 with `03` for `01`). Late: a lone
+  0 in a high byte read as 1 (`FF` for `FD`, `EF`, `DF`): IO1, then IO4,
+  IO5, a few IO3.
+- **Most errors were labelled WRITE** (both reads the same wrong data),
+  but every such transfer reads clean at some `y` in the replay, so they
+  were all read errors that repeat with the same data.
+- **No drift:** `h80.txt` gave the same window in the morning and the
+  afternoon (`y79..y84` and `y78..y85`). The windows differ because each
+  harvest finds other transfers, and a larger one finds worse ones.
+  Only transfer 4366010 moves by itself (`y81` 1 in 2000 one time, clean
+  from `y79` another).
+- **`--auto` converged in 2 rounds:** harvesting at the edges of its
+  first replay window (`y77`, `y83`) found nothing in 2,000,000 transfers
+  each.
+- **All 335 transfers together** (the Nucleo holds up to 512) leave
+  `y78..y82` clean, so the real read window at 80 MHz with a continuous
+  clock is about 5 `y` wide, not the 31 values PRBS reads suggest. Its
+  middle is `y80`. `y83` passed 20,000,000 random transfers, yet 2 of the
+  harvested transfers fail there: random data alone can't place the edges.
+
+### Calibrating from scratch
+
+For new wiring, another board or another CLK rate (8 lines, DQS, continuous
+clock). Everything runs from this directory with `loop_test.py`; give the
+command lines one at a time and look at each result before going on.
+
+1. **Flash both sides**: the Au with this design (loop, PRBS, status and
+   input-delay opcodes), the Nucleo with `Nucleo_OSPI_DTR`. At power-up the
+   Au's IO inputs have tap 12 and CLK tap 0 (`IN_DELAY` / `CLK_DELAY` in
+   `alchitry_top.sv`).
+2. **Check the basics slowly**:
+   `./loop_test.py -n 1000 -i f10,l8,q1,k1,y64,u1`. It must be clean;
+   if not, check the wiring and the bring-up steps above.
+3. **Read window (PRBS)** at the target rate, starting from the fit
+   `y = 10500 / f(MHz) - 54` (e.g. `y77` at 80 MHz):
+   `./loop_test.py --calibrate 5000 --cal-only -i f80,l8,q1,k1,y77,u1`.
+   Note the `y` it sets: the next step needs working reads.
+4. **Write deskew**, per line:
+   `./loop_test.py --wcalibrate 10000 --cal-only -i f80,l8,q1,k1,y<3>,u1`.
+   It prints the result as `-i` values (`j<clk>,i<tap>:<mask>,...`); keep
+   them in every later `-i`. A narrow window for one line (IO0 here) shows
+   where the wiring is worst.
+5. **Read window (harvested)** with those taps, since `j` moves the read
+   window:
+   `./loop_test.py --auto --cal-only --save h<f>.txt -i f80,l8,q1,k1,y<3>,u1,<4>`.
+   About 10 minutes. Keep the file: later runs on the same wiring can
+   replay it with `--harvest h<f>.txt` (with any other known bad
+   transfers, as `h_known.txt` here). Check that round 2 found nothing new
+   and how many `y` values are clean in all; fewer than about 3 means the
+   rate is too high for the wiring.
+6. **Verify** at the `y` and taps found:
+   `./loop_test.py -n 20000000 -i <the final -i>` (about 6 minutes at
+   80 MHz) for loop transfers, and `--mode write -n 1000000` for writes
+   alone. Optionally check the write margin with `--mode write` at `j` 4
+   steps lower and higher (the `i` values unchanged): both should still be
+   (nearly) clean.
+
+Steps 4 and 5 can run in one command (`--wcalibrate 10000 --auto`, see
+"Which calibration sets what" below); doing them apart shows each result
+before the next step depends on it. After a change to the wiring, start
+again at step 3; after changing only `j` or `i` by hand, repeat step 5.
 
 ### Recommended settings per CLK rate
 
 With a continuously running clock (`u1`) the 80 MHz setting is
-**`-i f80,l8,q1,k1,y81,u1,i0,j17,i2:fe,i4:30`** (20,000,000 loop transfers
-clean, see "Long runs at 80 MHz" above). The table below is older.
+**`-i f80,l8,q1,k1,y80,u1,i0,j17,i2:fe,i4:30`**: the middle of `y78..y82`,
+the `y` values that all 335 harvested transfers leave clean (2026-12-08,
+see "Harvesting at 80 MHz" above), 2 steps from each edge; 20,000,000
+loop transfers clean (5.1 GB each way, 2026-12-08). `y81` and `y83`
+each passed 20,000,000 random loop transfers, but `y83` is already past the
+late edge for 2 harvested transfers. The table below is older.
+
+What each value does (applied left to right, so later `i` values
+override earlier ones):
+
+| value   | side   | meaning                                                                                                                                          |
+| ------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `f80`   | Nucleo | CLK 80 MHz (PLL2R at 160 MHz, OCTOSPI prescaler 2)                                                                                               |
+| `l8`    | Nucleo | data on 8 lines (the instruction is always 1 line, SDR)                                                                                          |
+| `q1`    | Nucleo | reads are sampled on the Au's DQS strobe, not on the H7's own clock                                                                              |
+| `k1`    | Nucleo | delay block tap (phase) 1; the delay is about `k` x the unit delay                                                                               |
+| `y80`   | Nucleo | delay block unit delay 79 on DQS: where the H7 samples each read transfer. Reads only; found by calibration                                      |
+| `u1`    | Nucleo | 32-bit FIFO accesses, so CLK runs continuously (`u0`: the HAL's byte accesses, CLK stalls between data cycles, which is easier on timing)          |
+| `i0`    | Au     | input delay (IDELAY, 78 ps per tap) of all IO lines to tap 0                                                                                     |
+| `j17`   | Au     | CLK input delay 17 taps (~1.3 ns): the Au samples writes later, and its read data and DQS go out later                                           |
+| `i2:fe` | Au     | IO1..IO7 (hex mask `fe`) to tap 2; IO0 stays at 0                                                                                                |
+| `i4:30` | Au     | IO4 and IO5 (mask `30`) to tap 4                                                                                                                 |
+
+The last four are the write deskew: skew `s` = data tap - CLK tap is -17
+for IO0, -13 for IO4/IO5 and -15 for the other lines (a larger `s` makes the
+Au sample earlier). Not given, so at their defaults: `d8` (8 dummy cycles,
+must match `DUMMY` on the Au) and `w196` (a warmup read after each setup).
+
+Which calibration sets what:
+
+- **Reads** (Au -> Nucleo): only `y` (and `k`), one delay on DQS for all
+  lines: `--calibrate`, `--pcalibrate`, `--hcalibrate`, `--auto`. Reads
+  can't be deskewed per line (see "85 and 90 MHz").
+- **Writes** (Nucleo -> Au): the Au's `i` taps per line and its CLK tap
+  `j`: `--wcalibrate`, with PRBS writes only. Nothing harvests writes, so
+  their edges may be as optimistic as the PRBS read edges were.
+- **`j` moves the read window too** (the Au's read data and DQS go out
+  later), so recalibrate `y` after changing `j`: the window `y78..y82`
+  holds for `j17`.
+- Both in one go: `./loop_test.py --wcalibrate 10000 --auto --harvest
+  h_known.txt --cal-only -i f80,l8,q1,k1,y80,u1`. The write calibration
+  runs first and reads its results back at the `y` from `-i`, so that `y`
+  must already work for reads. It prints its own `-i` values for `j` and
+  `i`; `--auto` prints the line with the new `y`.
 
 These were all found with the HAL's byte-by-byte FIFO access (`u0`), so
 CLK stalled between data cycles (see the previous section). With a

@@ -44,6 +44,30 @@ a map for all lines and one per line, and the result as -i settings
 (j<clk>,i<tap>:<mask>,...). The results come back
 in status reads, so the reads must work: with both, --calibrate runs first.
 
+Harvesting (README, the end of "PRBS tests and a continuously running
+clock"): the rare failing transfers that random
+data finds only once in millions at a good y fail far more often just
+outside the clean window. --save FILE appends the transfers that fail in a
+run (READ, READ2, WRITE in loop mode; READ in read / loopprbs mode) to
+FILE, one per line (source, seed, length, transfer, kind, y); runs at both
+edges can go into the same file. --hcalibrate N --harvest FILE [--harvest
+FILE2 ...] sends them to the Nucleo (h<seed>:<i>, up to 512, duplicates
+dropped) and calibrates y with N reads of each per y (ch<n>), the transfers
+stored with loop writes as in --pcalibrate. --length comes from the file.
+
+--auto does all of it: a PRBS sweep (--calibrate N, default 5000 reads per
+y) gives a window; random loop transfers at the y just outside each edge
+(up to --auto-xfers, stepping up to 3 y further out in round 1 if nothing
+fails) are harvested, up to 100 per edge; a replay (200 reads each) gives
+the harvested window, and its edges are harvested next, until a round
+finds nothing new (at most 4 rounds). Then --auto-repeats replays with
+--auto-reads reads each, and y is set to the middle of the longest run of
+y values clean in the PRBS sweep and in every replay (the edges move a
+little between runs). New transfers go to --save (default
+harvest_<date>_<time>.txt); --harvest files (e.g. a known rare one) are
+replayed with them. Each harvest run uses its own seed. With --wcalibrate
+the write calibration runs first, with the y from -i.
+
 Usage:
   ./loop_test.py -n 100000 -i f100,l8,q1,y64      # 100000 transfers of 256 bytes
   ./loop_test.py -n 0 -i f90,l8,q1,k1,y64         # until Ctrl-C
@@ -54,6 +78,9 @@ Usage:
   ./loop_test.py --calibrate 5000 -n 1000000 --mode read -i f90,l8,q1,k1
   ./loop_test.py --calibrate --wcalibrate --cal-only -i f70,l8,q1,k1,u1
   ./loop_test.py --wcalibrate 2000 -n 100000 --mode write -i f70,l8,q1,k1,y77,u1
+  ./loop_test.py -n 1000000 --max-errors 100 --save h80.txt -i f80,...,y68   # harvest
+  ./loop_test.py --hcalibrate 100 --harvest h80.txt --cal-only -i f80,...
+  ./loop_test.py --auto --harvest h_known.txt -n 20000000 -i f80,...   # calibrate, then verify
 
 Things to know:
   - Needs the Au design with the loop opcodes (opcode + 0x10, see
@@ -115,7 +142,59 @@ CAL_KINDS = {
     "read":    {"cmd": "c",  "tag": "CAL",  "name": "y",   "lo": 1, "hi": 128},
     "pattern": {"cmd": "cp", "tag": "CAL",  "name": "y",   "lo": 1, "hi": 128},
     "write": {"cmd": "cw", "tag": "CALW", "name": "s",   "lo": -31, "hi": 31},
+    "harvest": {"cmd": "ch", "tag": "CAL",  "name": "y",   "lo": 1, "hi": 128},
 }
+
+# --save: the error kinds worth keeping per mode (read errors; a loop WRITE
+# is often a read error that repeats), and where the data comes from
+SAVE_KINDS = {"loop": {"READ", "READ2", "WRITE"}, "read": {"READ"}, "loopprbs": {"READ", "READ2", "WRITE"}}
+SAVE_SOURCE = {"loop": "loop", "read": "prbs", "loopprbs": "prbs"}
+HARV_MAX = 512                  # HARV_MAX in the Nucleo firmware
+
+
+def load_harvest(files):
+    """The transfers in the --save files, without duplicates: a list of
+    (source, seed, index) and their common length."""
+    seen = {}
+    lengths = set()
+    for name in files:
+        try:
+            with open(name) as fh:
+                for no, raw in enumerate(fh, 1):
+                    line = raw.split("#", 1)[0].split()
+                    if not line:
+                        continue
+                    if len(line) < 4 or line[0] not in ("loop", "prbs") or not all(
+                            x.isdigit() for x in line[1:4]):
+                        sys.exit(f"{name}:{no}: expected '<loop|prbs> <seed> <length> <transfer> ...'")
+                    src, seed, length, idx = line[0], int(line[1]), int(line[2]), int(line[3])
+                    lengths.add(length)
+                    seen.setdefault((src, seed, idx), None)
+        except OSError as e:
+            sys.exit(f"--harvest: {e}")
+    if not seen:
+        sys.exit("--harvest: no transfers in " + ", ".join(files))
+    if len(lengths) > 1:
+        sys.exit("--harvest: the transfers have different lengths ("
+                 + ", ".join(map(str, sorted(lengths))) + "); use files of one --length")
+    return list(seen), lengths.pop()
+
+
+def upload_harvest(mcu, entries):
+    """Send the harvested transfers to the Nucleo (hc, then h<seed>:<i>
+    each, quietly) and check that it has them all."""
+    r = send(mcu, "hc")
+    if not any(l.startswith("harvest:") for l in r):
+        sys.exit(f"the Nucleo doesn't know h<n> (needs {FIRMWARE} with harvesting)")
+    for src, seed, idx in entries:
+        mcu.write(f"h{'p' if src == 'prbs' else ''}{seed}:{idx}\n".encode())
+        time.sleep(0.005)       # the Nucleo's serial receive buffer is small
+    r = send(mcu, "h?")
+    m = [re.match(r"harvest: (\d+) transfers", l) for l in r]
+    got = next((int(x.group(1)) for x in m if x), None)
+    if got != len(entries):
+        sys.exit(f"the Nucleo has {got} harvested transfers, sent {len(entries)}:\n  "
+                 + "\n  ".join(r))
 
 
 def map_char(b):
@@ -123,10 +202,11 @@ def map_char(b):
     return " " if b is None else "." if b == 0 else str(b) if b < 10 else "#"
 
 
-def calibrate(mcu, per_y, kind="read"):
+def calibrate(mcu, per_y, kind="read", want_map=False):
     """Run c<per_y> (or cw<per_y>) on the Nucleo, print the map and its
     verdict. Returns the y (CLK tap for writes) it set, or None (no clean
-    run, or stopped). The write calibration also prints a map per IO line."""
+    run, or stopped); with want_map also the map {y: bad transfers}. The
+    write calibration also prints a map per IO line."""
     ck = CAL_KINDS[kind]
     tag, name = ck["tag"], ck["name"]
     mcu.reset_input_buffer()
@@ -223,7 +303,239 @@ def calibrate(mcu, per_y, kind="read"):
         line = mcu.readline().decode(errors="replace").strip()
         if line.startswith(("Bus:", "Au input delay")):
             print("Nucleo " + line)
-    return new_y
+    return (new_y, bad) if want_map else new_y
+
+
+def run_transfers(mcu, count, max_errors, nbytes, width, on_err=None, quiet=False):
+    """Run r<count> on the Nucleo and show its progress. on_err(index, kind)
+    is called for each ERR line; quiet leaves the ERR lines out. Ctrl-C asks
+    the Nucleo to stop and waits for its summary, a second Ctrl-C quits.
+    Returns (done, errs, {kind: n}, ms, stopped)."""
+    mcu.reset_input_buffer()
+    mcu.write(f"r{count}\n".encode())
+    errors = 0
+    stop_sent = False
+    end_line = None
+    last_rx = time.monotonic()
+
+    def stop(why):
+        """Ask the Nucleo to stop; it still sends its END line."""
+        nonlocal stop_sent
+        if stop_sent:
+            return
+        mcu.write(b"x\n")
+        stop_sent = True
+        print(f"\nstopping: {why}")
+
+    def progress(done, errs, ms):
+        rate = done * 1000.0 / ms if ms else 0.0
+        total = f"/{count}" if count else ""
+        print(f"\r{done}{total} transfers, {errs} bad, {rate:,.0f}/s,"
+              f" {rate * nbytes / 1e6:.2f} MB/s  ", end="", flush=True)
+
+    while end_line is None:
+        try:
+            mcu.timeout = 0.5
+            line = mcu.readline().decode(errors="replace").strip()
+            if not line:
+                silent = time.monotonic() - last_rx
+                if stop_sent and silent > 3:
+                    sys.exit("\nno summary from the Nucleo")
+                if silent > 5:
+                    stop("nothing from the Nucleo for 5 s")
+                continue
+            last_rx = time.monotonic()
+            if line.startswith("LOOP:"):
+                if not quiet:
+                    print("Nucleo " + line)
+            elif line.startswith("PROG "):
+                done, errs, ms = (int(x) for x in line.split()[1:4])
+                progress(done, errs, ms)
+            elif line.startswith("ERR "):
+                errors += 1
+                if not quiet:
+                    m = re.search(r"bits ([0-9A-Fa-f]{2})", line)
+                    extra = io_lines(int(m.group(1), 16), width) if m else ""
+                    print("\r" + line + extra + " " * 10)
+                k = re.match(r"ERR (\d+) (\w+):", line)
+                if on_err and k:
+                    on_err(int(k.group(1)), k.group(2))
+                if max_errors and errors >= max_errors:
+                    stop(f"{errors} bad transfers (max errors)")
+            elif line.startswith(("GOT:", "WANT:", "AGAIN:", "SEED:")):
+                if not quiet:
+                    print("   " + line)
+            elif line.startswith("END "):
+                end_line = line
+            else:
+                print("\rNucleo: " + line + " " * 10)
+        except KeyboardInterrupt:
+            if stop_sent:
+                sys.exit("\ninterrupted")
+            stop("interrupted")
+            last_rx = time.monotonic()
+
+    # END <done> <errors> <kind> <n> ... ms <ms>[ stopped]
+    f = end_line.split()
+    done, errs = int(f[1]), int(f[2])
+    i_ms = f.index("ms")
+    kinds = dict(zip(f[3:i_ms:2], (int(x) for x in f[4:i_ms:2])))
+    ms = int(f[i_ms + 1])
+    progress(done, errs, ms)
+    print()
+    return done, errs, kinds, ms, "stopped" in f
+
+
+def clean_run(ys):
+    """The longest run of consecutive y values in ys, as (first, last), or None."""
+    best = None
+    run_a = None
+    for y in range(1, 130):
+        if y in ys:
+            if run_a is None:
+                run_a = y
+            if best is None or y - run_a > best[1] - best[0]:
+                best = (run_a, y)
+        else:
+            run_a = None
+    return best
+
+
+def fmt_run(r):
+    return f"y{r[0]}..y{r[1]}" if r else "none"
+
+
+AUTO_PER_EDGE = 100             # most harvested transfers per edge and round
+AUTO_ROUNDS = 4                 # harvest + replay rounds at most
+AUTO_STEPS = 3                  # round 1: y steps outwards when an edge finds nothing
+AUTO_ROUND_READS = 200          # reads per transfer and y in the replays between rounds
+
+
+def auto_calibrate(mcu, args, width, entries):
+    """--auto: PRBS window, then harvest at its edges and replay, at the
+    edges of each new window until a harvest finds nothing new, then
+    --auto-repeats replays; y = the middle of the longest run of y values
+    clean in the PRBS sweep and in every final replay. Returns that y, or
+    None. entries (from --harvest) are replayed too."""
+    known = dict.fromkeys(entries)          # (source, seed, index), in order
+    nbytes = 2 * args.length
+    save_name = args.save or time.strftime("harvest_%Y%m%d_%H%M%S.txt")
+    try:
+        save = open(save_name, "a")
+    except OSError as e:
+        sys.exit(f"--save: {e}")
+    save.write(f"# {time.strftime('%Y-%m-%d %H:%M:%S')} --auto --length {args.length}"
+               + (f" -i {args.init}" if args.init else "") + "\n")
+    save.flush()
+    seed_base = int(time.time()) & 0xFFFFFFFF  # new data in every session
+    runs = 0
+
+    def harvest_at(y, cap):
+        nonlocal runs
+        seed = (seed_base + runs) & 0xFFFFFFFF
+        runs += 1
+        send(mcu, f"y{y}")
+        send(mcu, f"z{seed}")
+        new = []
+
+        def on_err(idx, kind):
+            if kind in SAVE_KINDS["loop"]:
+                e = ("loop", seed, idx)
+                if e not in known and e not in new:
+                    new.append(e)
+                    save.write(f"loop {seed} {args.length} {idx} {kind} y{y}\n")
+                    save.flush()
+
+        print(f"harvest at y{y} (seed {seed}, up to {args.auto_xfers:,} transfers, {cap} failures):")
+        done, errs, _, _, _ = run_transfers(mcu, args.auto_xfers, cap, nbytes, width,
+                                            on_err, quiet=True)
+        rate = f", 1 in {done // errs:,}" if errs else ""
+        print(f"  y{y}: {errs} bad of {done:,}{rate}, {len(new)} new")
+        return new
+
+    def replay(reads):
+        upload_harvest(mcu, list(known))
+        return calibrate(mcu, reads, "harvest", want_map=True)[1]
+
+    print("== auto: PRBS window")
+    new_y, bad = calibrate(mcu, args.calibrate or 5000, "read", want_map=True)
+    if new_y is None:
+        save.close()
+        return None
+    prbs_clean = {y for y, b in bad.items() if b == 0}
+    window = clean_run(prbs_clean)
+    print(f"== auto: PRBS window {fmt_run(window)}")
+    edges = {"early": window[0] - 1, "late": window[1] + 1}
+    active = {"early": True, "late": True}
+    for rnd in range(1, AUTO_ROUNDS + 1):
+        found = 0
+        for side, way in (("early", -1), ("late", 1)):
+            if not active[side]:
+                continue
+            room = HARV_MAX - len(known)
+            sides_left = sum(active.values())
+            cap = min(AUTO_PER_EDGE, room // sides_left if sides_left else room)
+            if cap < 1:
+                print(f"== auto: the list is full ({HARV_MAX} transfers)")
+                active = {"early": False, "late": False}
+                break
+            print(f"== auto round {rnd}, {side} edge")
+            y = edges[side]
+            new = []
+            for step in range(AUTO_STEPS + 1):
+                if not 1 <= y <= 128:
+                    break
+                new = harvest_at(y, cap)
+                # round 1 starts at the PRBS edge: if random data fails too
+                # rarely there, go further out; later rounds stop instead
+                if new or rnd > 1:
+                    break
+                y += way
+            if not new:
+                active[side] = False
+                print(f"   {side} edge: nothing new, done")
+            for e in new:
+                known.setdefault(e, None)
+            found += len(new)
+        if not found or not known:
+            break
+        print(f"== auto round {rnd}: replay of {len(known)} transfers")
+        hb = replay(AUTO_ROUND_READS)
+        window = clean_run({y for y, b in hb.items() if b == 0})
+        if window is None:
+            print("== auto: the harvested transfers leave no clean y")
+            save.close()
+            return None
+        print(f"== auto round {rnd}: harvested window {fmt_run(window)}")
+        edges = {"early": window[0] - 1, "late": window[1] + 1}
+    save.close()
+    print(f"== auto: {len(known)} harvested transfers (new ones in {save_name})")
+
+    clean = set(prbs_clean)
+    results = [f"PRBS {args.calibrate or 5000} reads: {fmt_run(clean_run(prbs_clean))}"]
+    if known:
+        for r in range(1, args.auto_repeats + 1):
+            print(f"== auto: final replay {r}/{args.auto_repeats}, {args.auto_reads} reads each")
+            hb = replay(args.auto_reads)
+            ok = {y for y, b in hb.items() if b == 0}
+            results.append(f"replay {r}: {fmt_run(clean_run(ok))}")
+            clean &= ok
+    best = clean_run(clean)
+    print("== auto: clean windows")
+    for l in results:
+        print("   " + l)
+    print(f"   clean in all: {fmt_run(best)}")
+    if best is None:
+        return None
+    y = (best[0] + best[1]) // 2
+    send(mcu, f"y{y}")
+    width_y = best[1] - best[0] + 1
+    print(f"== auto: set y{y} ({width_y} clean values"
+          + (", narrow: little margin" if width_y < 5 else "") + ")")
+    if args.init:
+        print("   as -i: " + re.sub(r"(^|,)y\d+", rf"\1y{y}", args.init)
+              if re.search(r"(^|,)y\d+", args.init) else f"   as -i: {args.init},y{y}")
+    return y
 
 
 def main():
@@ -256,8 +568,22 @@ def main():
                     help="calibrate y with N reads per y of 12 crafted buffers (crosstalk, isolated pulses, PRBS7 per line, switching, long runs), stored with loop writes; runs after --calibrate / --wcalibrate (default 1000)")
     ap.add_argument("--pcontext", metavar="CTX", default="0",
                     help="with --pcalibrate: read the real bytes around the IO1 crosstalk failure (seed 1 transfer 4366010 byte 171) in random surroundings instead of the 12 buffers. L = +-L bytes (171+ = the whole transfer), B:A = B before and A after, B:A:K = and byte 171+K inverted (K signed), B:A:K:M = only the lines in hex mask M flipped. Default 0 = off")
+    ap.add_argument("--save", metavar="FILE",
+                    help="append the transfers that fail with a read error to FILE, for --harvest (loop, read and loopprbs modes)")
+    ap.add_argument("--hcalibrate", metavar="N", type=int, nargs="?", const=100,
+                    help="calibrate y with N reads per y of each transfer in the --harvest files, stored with loop writes; runs last (default 100)")
+    ap.add_argument("--harvest", metavar="FILE", action="append", default=[],
+                    help="a file written by --save, for --hcalibrate (may be given more than once)")
+    ap.add_argument("--auto", action="store_true",
+                    help="calibrate y automatically: PRBS window (--calibrate N reads per y, default 5000), harvest at its edges, replay, repeat at the new edges, then --auto-repeats final replays; new transfers go to --save FILE (default harvest_<date>_<time>.txt), --harvest files are replayed too. Loop mode only")
+    ap.add_argument("--auto-xfers", metavar="N", type=int, default=2000000,
+                    help="with --auto: transfers per harvest run at most (default 2000000)")
+    ap.add_argument("--auto-reads", metavar="N", type=int, default=2000,
+                    help="with --auto: reads per harvested transfer and y in the final replays (default 2000)")
+    ap.add_argument("--auto-repeats", metavar="R", type=int, default=3,
+                    help="with --auto: final replays; y must be clean in all (default 3)")
     ap.add_argument("--cal-only", action="store_true",
-                    help="with --calibrate / --wcalibrate: stop after the calibration")
+                    help="with --calibrate / --wcalibrate / --pcalibrate / --hcalibrate / --auto: stop after the calibration")
     args = ap.parse_args()
 
     if args.count < 0:
@@ -278,8 +604,33 @@ def main():
         sys.exit("--pcontext needs --pcalibrate")
     if args.pcalibrate is not None and args.pcalibrate < 1:
         sys.exit("--pcalibrate must be 1 or more")
-    if args.cal_only and args.calibrate is None and args.wcalibrate is None and args.pcalibrate is None:
-        sys.exit("--cal-only needs --calibrate, --wcalibrate or --pcalibrate")
+    if args.cal_only and not args.auto and all(x is None for x in (
+            args.calibrate, args.wcalibrate, args.pcalibrate, args.hcalibrate)):
+        sys.exit("--cal-only needs --calibrate, --wcalibrate, --pcalibrate, --hcalibrate or --auto")
+    if args.hcalibrate is not None and args.hcalibrate < 1:
+        sys.exit("--hcalibrate must be 1 or more")
+    if args.auto:
+        if args.mode != "loop":
+            sys.exit("--auto harvests with loop transfers: --mode loop only")
+        if args.pcalibrate is not None or args.hcalibrate is not None:
+            sys.exit("--auto does its own read calibration: no --pcalibrate / --hcalibrate")
+        if args.auto_xfers < 1 or args.auto_reads < 1 or args.auto_repeats < 1:
+            sys.exit("--auto-xfers, --auto-reads and --auto-repeats must be 1 or more")
+    elif (args.hcalibrate is None) != (not args.harvest):
+        sys.exit("--hcalibrate and --harvest go together (or --harvest with --auto)")
+    if args.save and args.mode not in SAVE_KINDS:
+        sys.exit(f"--save works with --mode {', '.join(SAVE_KINDS)} (writes don't depend on y)")
+    if args.save and args.cal_only and not args.auto:
+        sys.exit("--save needs a test run, not --cal-only")
+    harvest = []
+    if args.harvest:
+        harvest, hlen = load_harvest(args.harvest)
+        if len(harvest) > HARV_MAX:
+            print(f"--harvest: {len(harvest)} transfers, using the first {HARV_MAX}")
+            harvest = harvest[:HARV_MAX]
+        if hlen != args.length:
+            print(f"--harvest: the transfers are {hlen} bytes, using --length {hlen}")
+            args.length = hlen
     init_cmds = []
     if args.init:
         try:
@@ -321,7 +672,7 @@ def main():
 
     # reads first: the write calibration reads its results back
     cal_ok = True
-    if args.calibrate is not None:
+    if args.calibrate is not None and not args.auto:
         if calibrate(mcu, args.calibrate) is None:
             cal_ok = False
             if not args.cal_only:
@@ -342,85 +693,58 @@ def main():
             cal_ok = False
             if not args.cal_only:
                 sys.exit("pattern calibration found no clean y; not testing")
+    # --auto: after --wcalibrate, harvesting needs working writes
+    if args.auto and cal_ok:
+        if auto_calibrate(mcu, args, width, harvest) is None:
+            cal_ok = False
+            if not args.cal_only:
+                sys.exit("automatic calibration found no clean y; not testing")
+        send(mcu, f"z{args.seed}")      # the harvest runs used their own seeds
+    if harvest and cal_ok and not args.auto:
+        upload_harvest(mcu, harvest)
+        if calibrate(mcu, args.hcalibrate, "harvest") is None:
+            cal_ok = False
+            if not args.cal_only:
+                sys.exit("harvest calibration found no clean y; not testing")
     if args.cal_only:
         return 0 if cal_ok else 1
 
-    mcu.reset_input_buffer()
-    mcu.write(f"r{args.count}\n".encode())
+    save = None
+    saved = 0
+    if args.save:
+        # the y the run uses (a calibration may have changed it)
+        bus_now = [l for l in send(mcu, "?") if l.startswith("Bus:")]
+        m = re.search(r"delay block (y\d+ k\d+|bypassed)", bus_now[-1] if bus_now else "")
+        y_now = m.group(1).split()[0] if m else "y?"
+        try:
+            save = open(args.save, "a")
+        except OSError as e:
+            sys.exit(f"--save: {e}")
+        save.write(f"# {time.strftime('%Y-%m-%d %H:%M:%S')} {args.mode} -n {args.count}"
+                   f" --seed {args.seed} --length {args.length}"
+                   + (f" -i {args.init}" if args.init else "") + f" ({y_now})\n")
+        save.flush()
 
-    errors = 0
-    stop_sent = False
-    end_line = None
-    last_rx = time.monotonic()
+    def save_err(idx, kind):
+        nonlocal saved
+        if save and kind in SAVE_KINDS[args.mode]:
+            save.write(f"{SAVE_SOURCE[args.mode]} {args.seed} {args.length}"
+                       f" {idx} {kind} {y_now}\n")
+            save.flush()
+            saved += 1
+
     # bytes per transfer: loop writes and reads them, PRBS one way only
     nbytes = (2 if args.mode.startswith("loop") else 1) * args.length
-
-    def stop(why):
-        """Ask the Nucleo to stop; it still sends its END line."""
-        nonlocal stop_sent
-        if stop_sent:
-            return
-        mcu.write(b"x\n")
-        stop_sent = True
-        print(f"\nstopping: {why}")
-
-    def progress(done, errs, ms):
-        rate = done * 1000.0 / ms if ms else 0.0
-        total = f"/{args.count}" if args.count else ""
-        print(f"\r{done}{total} transfers, {errs} bad, {rate:,.0f}/s,"
-              f" {rate * nbytes / 1e6:.2f} MB/s  ", end="", flush=True)
-
-    # Ctrl-C asks the Nucleo to stop and waits for its summary; a second
-    # Ctrl-C quits at once
-    while end_line is None:
-        try:
-            mcu.timeout = 0.5
-            line = mcu.readline().decode(errors="replace").strip()
-            if not line:
-                quiet = time.monotonic() - last_rx
-                if stop_sent and quiet > 3:
-                    sys.exit("\nno summary from the Nucleo")
-                if quiet > 5:
-                    stop("nothing from the Nucleo for 5 s")
-                continue
-            last_rx = time.monotonic()
-            if line.startswith("LOOP:"):
-                print("Nucleo " + line)
-            elif line.startswith("PROG "):
-                done, errs, ms = (int(x) for x in line.split()[1:4])
-                progress(done, errs, ms)
-            elif line.startswith("ERR "):
-                errors += 1
-                m = re.search(r"bits ([0-9A-Fa-f]{2})", line)
-                extra = io_lines(int(m.group(1), 16), width) if m else ""
-                print("\r" + line + extra + " " * 10)
-                if args.max_errors and errors >= args.max_errors:
-                    stop(f"{errors} bad transfers (--max-errors)")
-            elif line.startswith(("GOT:", "WANT:", "AGAIN:", "SEED:")):
-                print("   " + line)
-            elif line.startswith("END "):
-                end_line = line
-            else:
-                print("\rNucleo: " + line + " " * 10)
-        except KeyboardInterrupt:
-            if stop_sent:
-                sys.exit("\ninterrupted")
-            stop("interrupted")
-            last_rx = time.monotonic()
-
-    # END <done> <errors> <kind> <n> ... ms <ms>[ stopped]
-    f = end_line.split()
-    done, errs = int(f[1]), int(f[2])
-    i_ms = f.index("ms")
-    kinds = dict(zip(f[3:i_ms:2], (int(x) for x in f[4:i_ms:2])))
-    ms = int(f[i_ms + 1])
-    progress(done, errs, ms)
-    print()
+    done, errs, kinds, ms, stopped = run_transfers(mcu, args.count, args.max_errors,
+                                                   nbytes, width, save_err)
     detail = ", ".join(f"{k} {v}" for k, v in kinds.items() if v)
     way = {"loop": "each way", "loopprbs": "each way", "read": "read", "write": "written"}[args.mode]
     print(f"{done - errs}/{done} transfers OK" + (f" ({detail})" if detail else "")
           + f", {done * args.length:,} bytes {way} in {ms / 1000:.1f} s"
-          + (", stopped early" if "stopped" in f else ""))
+          + (", stopped early" if stopped else ""))
+    if save:
+        save.close()
+        print(f"{saved} failing transfers appended to {args.save}")
     return 1 if errs else 0
 
 
