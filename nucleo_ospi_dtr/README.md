@@ -289,8 +289,7 @@ from the PC through the Au's serial port.
   the buffers go in with writes. See "Pattern calibration" below for why
   it didn't do better than PRBS.
 - `--pcontext CTX` (with `--pcalibrate`, firmware `g...`): read the real
-  bytes around the IO1 crosstalk failure (seed 1 transfer 4366010, byte
-  171) in 4 random surroundings instead. `L` = ±L bytes (171+ = the whole
+  bytes around the IO1 crosstalk failure (seed 1 transfer 4366010, byte 171) in 4 random surroundings instead. `L` = ±L bytes (171+ = the whole
   transfer), `B:A` = B bytes before and A after, `B:A:K` = and byte 171+K
   inverted, `B:A:K:M` = only the lines in hex mask M flipped. Used to find
   out which part of the data the failure needs.
@@ -1143,11 +1142,11 @@ Can crafted data find the real read window with 10,000 reads per `y`,
 without runs of millions? Not on this wiring. 80 MHz, `-i
 f80,l8,q1,k1,y81,u1,i0,j17,i2:fe,i4:30`:
 
-| calibration                                 | clean       | lines at the edges        |
-| ------------------------------------------- | ----------- | ------------------------- |
-| real window (long runs, above)              | `y79..y83`  | IO1 early                 |
-| `--calibrate 10000` (PRBS)                  | `y64..y88`  | -                         |
-| `--pcalibrate 10000` (12 crafted buffers)   | `y61..y101` | IO1/IO0/IO5 early, IO0/IO5/IO7 late |
+| calibration                               | clean       | lines at the edges                  |
+| ----------------------------------------- | ----------- | ----------------------------------- |
+| real window (long runs, above)            | `y79..y83`  | IO1 early                           |
+| `--calibrate 10000` (PRBS)                | `y64..y88`  | -                                   |
+| `--pcalibrate 10000` (12 crafted buffers) | `y61..y101` | IO1/IO0/IO5 early, IO0/IO5/IO7 late |
 
 The crafted and generic buffers are **milder than random data** on both
 sides. Their `FC 01 FF` chunk (IO1 low, IO0 rising, six lines falling)
@@ -1156,17 +1155,17 @@ looks like the real `FC 01 DB`, yet it doesn't fail.
 Which part of the real data the failure needs (`--pcalibrate 2000
 --pcontext ...`, real bytes around byte 171 in random surroundings):
 
-| context                                  | real bytes                     | early edge  |
-| ---------------------------------------- | ------------------------------ | ----------- |
-| whole transfer                           | 0..255                         | `y79`       |
-| ±64, ±16, ±8                             |                                | `y80`       |
-| ±4                                       | `C7 50 81 FC [01] DB FE 0F AB` | `y79`       |
-| 4 before                                 | `C7 50 81 FC [01]`             | `y79`       |
-| **3 before**                             | **`50 81 FC [01]`**            | **`y81`**   |
-| 4 after                                  | `[01] DB FE 0F AB`             | `y26`       |
-| ±2                                       | `81 FC [01] DB FE`             | `y25`       |
-| ±1                                       | `FC [01] DB`                   | `y25`       |
-| 0                                        | `[01]`                         | `y60`       |
+| context        | real bytes                     | early edge |
+| -------------- | ------------------------------ | ---------- |
+| whole transfer | 0..255                         | `y79`      |
+| ±64, ±16, ±8   |                                | `y80`      |
+| ±4             | `C7 50 81 FC [01] DB FE 0F AB` | `y79`      |
+| 4 before       | `C7 50 81 FC [01]`             | `y79`      |
+| **3 before**   | **`50 81 FC [01]`**            | **`y81`**  |
+| 4 after        | `[01] DB FE 0F AB`             | `y26`      |
+| ±2             | `81 FC [01] DB FE`             | `y25`      |
+| ±1             | `FC [01] DB`                   | `y25`      |
+| 0              | `[01]`                         | `y60`      |
 
 - Only the bytes before matter, and three are enough: `50 81 FC 01`.
 - With byte 168 random (±2) it never fails, even though all four random
@@ -1177,11 +1176,11 @@ Bit-level knockout (`--pcontext 3:0:K:M`, 2000 reads per `y`): each line
 of bytes 168..170 flipped in turn. "Needed" = flipping it removes the
 failure (window starts at `y25`/`y26` instead of about `y80`):
 
-| byte | value | needed                                             | don't matter                          |
-| ---- | ----- | -------------------------------------------------- | ------------------------------------- |
-| 168  | `50`  | IO0, IO3, IO4, IO6; IO2 partly (fails up to `y52`) | IO1, IO5, IO7                         |
-| 169  | `81`  | IO1..IO6                                           | IO7; IO0 hardly (fails up to `y73`)   |
-| 170  | `FC`  | all 8                                              | -                                     |
+| byte | value | needed                                             | don't matter                        |
+| ---- | ----- | -------------------------------------------------- | ----------------------------------- |
+| 168  | `50`  | IO0, IO3, IO4, IO6; IO2 partly (fails up to `y52`) | IO1, IO5, IO7                       |
+| 169  | `81`  | IO1..IO6                                           | IO7; IO0 hardly (fails up to `y73`) |
+| 170  | `FC`  | all 8                                              | -                                   |
 
 - **No single aggressor:** about 18 specific bits over the three
   transfers before byte 171 (plus those of 171 itself, not tested). Any
@@ -1221,13 +1220,13 @@ and PRBS calibration may well be enough.
 Settings `-i f80,l8,q1,k1,y..,u1,i0,j17,i2:fe,i4:30`. Clean `y` per set of
 transfers (2000 reads of each transfer per `y` unless noted):
 
-| set                                                          | transfers | early edge (last bad `y`)        | late edge (first bad `y`) | clean       |
-| ------------------------------------------------------------ | --------- | -------------------------------- | ------------------------- | ----------- |
-| PRBS reads (5000 per `y`)                                    | -         | `y58..y62` (sparse)              | `y90`                     | `y59..y89`  |
-| seed 1 transfer 4366010 (`h_known.txt`)                      | 1         | `y78..y81`, varies between runs  | `y105`                    | `y82..y104` |
-| manual harvest at `y62` (29) and `y93` (128) (`h80.txt`)      | 157       | `y73` (IO1)                      | `y85..y86` (IO1)          | `y78..y85`  |
-| `--auto`, harvest at `y58` (100) and `y90` (77) (`h_auto.txt`) | 177       | `y78` (IO1)                      | `y84` (IO1, IO4)          | `y79..y83`  |
-| **all three together**                                       | 335       | `y77` (IO1)                      | `y83` (IO1, 2 in 670,000) | **`y78..y82`** |
+| set                                                            | transfers | early edge (last bad `y`)       | late edge (first bad `y`) | clean          |
+| -------------------------------------------------------------- | --------- | ------------------------------- | ------------------------- | -------------- |
+| PRBS reads (5000 per `y`)                                      | -         | `y58..y62` (sparse)             | `y90`                     | `y59..y89`     |
+| seed 1 transfer 4366010 (`h_known.txt`)                        | 1         | `y78..y81`, varies between runs | `y105`                    | `y82..y104`    |
+| manual harvest at `y62` (29) and `y93` (128) (`h80.txt`)       | 157       | `y73` (IO1)                     | `y85..y86` (IO1)          | `y78..y85`     |
+| `--auto`, harvest at `y58` (100) and `y90` (77) (`h_auto.txt`) | 177       | `y78` (IO1)                     | `y84` (IO1, IO4)          | `y79..y83`     |
+| **all three together**                                         | 335       | `y77` (IO1)                     | `y83` (IO1, 2 in 670,000) | **`y78..y82`** |
 
 - **Harvesting is fast.** Just outside the PRBS window one random
   transfer in about 15,000-35,000 fails at the early edge (`y58`, `y62`)
@@ -1306,11 +1305,11 @@ clean and say nothing about the new edges. Start a new harvest with
 The files in this directory (80 MHz, setup C with the CLK twist,
 `j17,i2:fe,i4:30`, 256 bytes):
 
-| file          | transfers | origin                                                          |
-| ------------- | --------- | --------------------------------------------------------------- |
+| file          | transfers | origin                                                                                                                         |
+| ------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | `h_known.txt` | 1         | seed 1 transfer 4366010, the IO1 crosstalk transfer found by hand; rare enough that a new harvest is unlikely to find it again |
-| `h80.txt`     | 157       | `--save` runs at `y62` and `y93`                                |
-| `h_auto.txt`  | 177       | `--auto --save h_auto.txt`, harvested at `y58` and `y90`        |
+| `h80.txt`     | 157       | `--save` runs at `y62` and `y93`                                                                                               |
+| `h_auto.txt`  | 177       | `--auto --save h_auto.txt`, harvested at `y58` and `y90`                                                                       |
 
 They are the data behind the table above and are needed to reproduce it;
 `--auto` itself doesn't need them.
@@ -1336,7 +1335,8 @@ PRBS read edges were (`y59..y89` against `y78..y82` harvested).
 3. **Replay** (`cwh<n>`, 50 writes of each harvested transfer per `s`):
    the same sweep as `cw<n>` with the harvested data, new windows per
    line; their edges are harvested next, until a round finds nothing new
-   (at most 4 rounds).
+   (at most 4 rounds/usage
+   ).
 4. **Final replays**: `--auto-repeats` (default 3) with `--wauto-writes`
    (default 200) writes of each transfer per `s`. Each line gets the
    middle of its longest run of `s` clean in the PRBS sweep and in every
@@ -1508,18 +1508,18 @@ late edge for 2 harvested transfers. The table below is older.
 What each value does (applied left to right, so later `i` values
 override earlier ones):
 
-| value   | side   | meaning                                                                                                                                          |
-| ------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `f80`   | Nucleo | CLK 80 MHz (PLL2R at 160 MHz, OCTOSPI prescaler 2)                                                                                               |
-| `l8`    | Nucleo | data on 8 lines (the instruction is always 1 line, SDR)                                                                                          |
-| `q1`    | Nucleo | reads are sampled on the Au's DQS strobe, not on the H7's own clock                                                                              |
-| `k1`    | Nucleo | delay block tap (phase) 1; the delay is about `k` x the unit delay                                                                               |
-| `y80`   | Nucleo | delay block unit delay 79 on DQS: where the H7 samples each read transfer. Reads only; found by calibration                                      |
-| `u1`    | Nucleo | 32-bit FIFO accesses, so CLK runs continuously (`u0`: the HAL's byte accesses, CLK stalls between data cycles, which is easier on timing)          |
-| `i0`    | Au     | input delay (IDELAY, 78 ps per tap) of all IO lines to tap 0                                                                                     |
-| `j17`   | Au     | CLK input delay 17 taps (~1.3 ns): the Au samples writes later, and its read data and DQS go out later                                           |
-| `i2:fe` | Au     | IO1..IO7 (hex mask `fe`) to tap 2; IO0 stays at 0                                                                                                |
-| `i4:30` | Au     | IO4 and IO5 (mask `30`) to tap 4                                                                                                                 |
+| value   | side   | meaning                                                                                                                                   |
+| ------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `f80`   | Nucleo | CLK 80 MHz (PLL2R at 160 MHz, OCTOSPI prescaler 2)                                                                                        |
+| `l8`    | Nucleo | data on 8 lines (the instruction is always 1 line, SDR)                                                                                   |
+| `q1`    | Nucleo | reads are sampled on the Au's DQS strobe, not on the H7's own clock                                                                       |
+| `k1`    | Nucleo | delay block tap (phase) 1; the delay is about `k` x the unit delay                                                                        |
+| `y80`   | Nucleo | delay block unit delay 79 on DQS: where the H7 samples each read transfer. Reads only; found by calibration                               |
+| `u1`    | Nucleo | 32-bit FIFO accesses, so CLK runs continuously (`u0`: the HAL's byte accesses, CLK stalls between data cycles, which is easier on timing) |
+| `i0`    | Au     | input delay (IDELAY, 78 ps per tap) of all IO lines to tap 0                                                                              |
+| `j17`   | Au     | CLK input delay 17 taps (~1.3 ns): the Au samples writes later, and its read data and DQS go out later                                    |
+| `i2:fe` | Au     | IO1..IO7 (hex mask `fe`) to tap 2; IO0 stays at 0                                                                                         |
+| `i4:30` | Au     | IO4 and IO5 (mask `30`) to tap 4                                                                                                          |
 
 The last four are the write deskew: skew `s` = data tap - CLK tap is -17
 for IO0, -13 for IO4/IO5 and -15 for the other lines (a larger `s` makes the
@@ -1539,7 +1539,7 @@ Which calibration sets what:
   later), so recalibrate `y` after changing `j`: the window `y78..y82`
   holds for `j17`.
 - Both in one go: `./loop_test.py --wcalibrate 10000 --auto --harvest
-  h_known.txt --cal-only -i f80,l8,q1,k1,y80,u1`. The write calibration
+h_known.txt --cal-only -i f80,l8,q1,k1,y80,u1`. The write calibration
   runs first and reads its results back at the `y` from `-i`, so that `y`
   must already work for reads. It prints its own `-i` values for `j` and
   `i`; `--auto` prints the line with the new `y`. The same with write
