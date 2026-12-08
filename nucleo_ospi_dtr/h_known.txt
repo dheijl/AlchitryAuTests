@@ -1,2 +1,7 @@
 loop 1 256 4366010 READ y81
 loop 1779033703 256 16754160 READ y81  # autocal 2026-12-08 80 MHz verification; byte 79 IO1 (A0 81 FC [01]); bad y80 (5%) y81 (15%), clean y82
+loop 1 256 818981 READ y82  # 80 MHz y82 20M run 2026-12-08: byte 194 EF read FF, IO4
+loop 1 256 4381291 READ y82  # byte 206 FD read FF, IO1
+loop 1 256 8142309 READ y82  # byte 74 EF read FF, IO4
+loop 1 256 12136487 READ y82  # byte 242 FD read FF, IO1
+loop 1 256 13184130 WRITE y82  # byte 178 FD read FF, IO1 (label WRITE, same signature)

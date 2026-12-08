@@ -1571,6 +1571,12 @@ transfer at 80 MHz). 5,000,000 PRBS writes (`--mode write`) clean too.
 for all known bad transfers (IO1 needs `y >= 82`, IO4 `y <= 80`). Expect
 about one bad transfer in 10-20 million at 80 MHz; use 75 MHz where that
 matters.
+`y82` (where IO1's harvested failures stop) is worse: **5 errors in
+20,000,000** (seed 1, 2026-12-08), all a lone 0 read as 1 in an
+otherwise all-ones byte (`EF` -> `FF` on IO4 twice, `FD` -> `FF` on IO1
+three times, one labelled `WRITE`), all at **even** bytes. The IO1
+errors at the early side (`y79..y81`) were all at odd bytes. So `y80`
+stays. The five are in `h_known.txt`.
 
 At 75 MHz `autocal.py` found
 **`-i f75,l8,q1,k1,y81,u1,j18,i0:1,i2:2,i18:4,i4:8,i7:30,i20:40,i5:80`**
