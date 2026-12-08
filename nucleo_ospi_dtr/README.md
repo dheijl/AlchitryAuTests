@@ -1418,7 +1418,7 @@ the bit for one data pattern.
   random data; `autocal.py` therefore lets random runs decide between the
   best candidates.
 
-### Everything in one run: `autocal.py` (2026-12-08, not yet on hardware)
+### Everything in one run: `autocal.py` (2026-12-08)
 
 `./autocal.py --rates 70,75,80` runs the steps below on its own and ends
 with a verdict per rate: 1000 loop transfers at 10 MHz first, then per
@@ -1431,13 +1431,83 @@ margin runs at `y` ±2 and `j` ±2 (1,000,000 each, only reported). If no
 get 5,000,000 random loop transfers and the fewest errors wins: the
 harvest counts weigh a rare transfer like a common one (at 80 MHz the
 fallback's `y79` had 2 errors in 20,000,000, both at IO1's early edge).
+If candidates tie (usually 0 errors each), the `y` just outside them on
+both sides get a random run too, and the tied candidate farthest from the
+worse side wins.
 Rates go up until one fails (`--keep-going` tries all); the result is
 the highest that passed, and the Nucleo and Au are left at it. Output in
 `autocal_<date>_<time>/`: `autocal.log` (everything), `report.md` (table
 and final `-i` line), `results.json`, and per rate the harvest files
-`h<f>.txt` (reads) and `w<f>.txt` (writes). Expect 30-45 minutes per
+`h<f>.txt` (reads) and `w<f>.txt` (writes). About 20 minutes per
 rate. All counts are options (`--help`); `--taps` sets the Au's taps to
 start from.
+
+Every bad transfer in the random runs (candidate picks, verification,
+margins; the first 100 per run) is listed in `report.md` and
+`results.json` with the ERR line and a command that replays it, e.g.
+`./loop_test.py -i <settings of that run> --seed <s> --only <t> -n 100000 --dump`.
+It is also appended to `h<f>.txt` (loop errors) or `w<f>.txt` (PRBS
+write errors), tagged with the run, so a later `--auto --harvest h<f>.txt`
+(or `--wauto --wharvest w<f>.txt`) calibrates with it.
+
+`--harvest FILE` (more than once if needed) gives `--auto` known bad read
+transfers to replay at every rate, e.g. `h_known.txt` or an earlier run's
+`h<f>.txt`: `./autocal.py --rates 75,80 --harvest h_known.txt`. Random
+harvesting finds a transfer like 16754160 (below) only by luck, about
+once in 20,000,000.
+
+#### First run: 75 and 80 MHz (2026-12-08)
+
+`./autocal.py --rates 75,80`, 43 minutes in all (21.6 and 21.0 per rate),
+`autocal_20261208_201758/`:
+
+| CLK    | reads: PRBS / clean in all harvested / set | write taps (`--wauto`)                       | verification (loop / writes)       | margins (1M each)        |
+| ------ | ------------------------------------------- | -------------------------------------------- | ---------------------------------- | ------------------------ |
+| 75 MHz | `y58..y98` / `y73..y90` / `y81`             | `j18,i0:1,i2:2,i18:4,i4:8,i7:30,i20:40,i5:80` | 0 / 20M, 0 / 5M: **pass**          | `y79 y83 j16 j20` clean  |
+| 80 MHz | `y64..y86` / none / `y80`                   | `j18,i0:1,i3:2,i19:4,i5:8,i8:30,i22:40,i6:80` | **1 / 20M**, 0 / 5M: fail          | `y78 y82 j16 j20` clean  |
+
+- **75 MHz has room**: 18 `y` values clean for all 149 harvested
+  transfers, and IO0, the narrowest write line, has 13 taps
+  (`s-24..s-12`).
+- **80 MHz is at the limit, as before**: the 155 harvested transfers
+  leave no `y` clean in all three final replays (`y80` once, `y81` once,
+  both once); random data gave `y80` and `y81` 0 in 5,000,000 each, and
+  the tie went to `y80` (middle of the PRBS window). In verification
+  transfer 16,754,160 (seed 1779033703) failed: byte 79 read `03` instead
+  of `01`, IO1, labelled `WRITE`. Same signature as `y79`'s errors (IO1,
+  odd byte, early edge; the `WRITE` label was wrong there too), so most
+  likely a read error one step from the early edge: about 5e-8 per
+  transfer. The write windows are narrower than at 75 MHz (IO0 6 taps,
+  `s-20..s-15`), but the 5,000,000 writes and the `j` margins were clean.
+  The taps found match the 80 MHz setting below within one tap.
+- What it changed in `autocal.py`: it hadn't kept the failing transfer (it
+  was only in the log) and broke the `y80`/`y81` tie by the PRBS middle,
+  which leans early here: the PRBS window reaches far below the real early
+  edge (`y64` vs about `y79`; at 75 MHz `y58` vs `y73`), much less above
+  it. Both are fixed as described above (error list + replay commands,
+  tie-break by random runs at the neighbours).
+- **Replaying the verification error** (`--seed 1779033703 --only
+  16754160`, 2026-12-08): 5% bad at `y80`, 15% at `y81`, **0 in 100,000
+  at `y82`** with the same write taps, so a read error (the re-read is
+  often wrong too, hence the `WRITE` label). Its context is `A0 81 FC
+  [01]`, the same IO1 crosstalk trigger as 4366010 (`50 81 FC [01]`).
+  Added to `h_known.txt`.
+- **All known bad transfers together** (the run's 155 from `h80.txt` plus
+  the 2 in `h_known.txt`, `--hcalibrate 2000`): **no clean `y`**. IO1 is
+  bad up to `y81` (its early edge, now at `y81/y82` with this transfer),
+  IO4 is bad from `y81` (one transfer, `y81`) to `y103`, then clean again
+  at `y104..y108`. So IO1 needs `y >= 82` and IO4 `y <= 80`: the edges
+  cross. IO4's bad stretch is not a sampling edge (the other lines are
+  clean until `y103..y109`) but some transfers disturbing IO4 over a wide
+  range of `y`. Reads have only one delay (DQS) for all lines and the Au
+  has no output delays, so no setting fixes both: **at 80 MHz this wiring
+  can't be made clean for every known transfer**; random data fails about
+  once in 10-20 million transfers at the best `y`.
+
+  ```
+  IO1    78561.465897753515##############################################################9.............................2.5###############
+  IO4    ................................................................................1###############8#####8.....3689################
+  ```
 
 ### Calibrating from scratch
 
@@ -1496,6 +1566,16 @@ its harvested write window, see "First run at 80 MHz"), and `y80`, which
 passed 20,000,000 random loop transfers where `y79` had 2 errors (see
 "Reads with the new taps": no `y` is clean for every harvested read
 transfer at 80 MHz). 5,000,000 PRBS writes (`--mode write`) clean too.
+**It is not error-free**: in `autocal.py`'s run `y80` had 1 error in
+20,000,000 (IO1 crosstalk, transfer 16754160 above), and no `y` is clean
+for all known bad transfers (IO1 needs `y >= 82`, IO4 `y <= 80`). Expect
+about one bad transfer in 10-20 million at 80 MHz; use 75 MHz where that
+matters.
+
+At 75 MHz `autocal.py` found
+**`-i f75,l8,q1,k1,y81,u1,j18,i0:1,i2:2,i18:4,i4:8,i7:30,i20:40,i5:80`**
+(2026-12-08): 20,000,000 loop transfers and 5,000,000 writes clean, `y`
+±2 and `j` ±2 clean, 18 clean `y` values (see "First run: 75 and 80 MHz").
 
 The previous setting was **`-i f80,l8,q1,k1,y80,u1,i0,j17,i2:fe,i4:30`**
 (the table below explains its values): the middle of `y78..y82`,

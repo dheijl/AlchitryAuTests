@@ -335,9 +335,11 @@ def calibrate(mcu, per_y, kind="read", want_map=False, want_lines=False):
     return (new_y, bad) if want_map else new_y
 
 
-def run_transfers(mcu, count, max_errors, nbytes, width, on_err=None, quiet=False):
+def run_transfers(mcu, count, max_errors, nbytes, width, on_err=None, quiet=False,
+                  err_lines=None):
     """Run r<count> on the Nucleo and show its progress. on_err(index, kind)
-    is called for each ERR line; quiet leaves the ERR lines out. Ctrl-C asks
+    is called for each ERR line; quiet leaves the ERR lines out; err_lines
+    (a list), if given, gets each ERR line with its IO lines. Ctrl-C asks
     the Nucleo to stop and waits for its summary, a second Ctrl-C quits.
     Returns (done, errs, {kind: n}, ms, stopped)."""
     mcu.reset_input_buffer()
@@ -382,10 +384,12 @@ def run_transfers(mcu, count, max_errors, nbytes, width, on_err=None, quiet=Fals
                 progress(done, errs, ms)
             elif line.startswith("ERR "):
                 errors += 1
+                m = re.search(r"bits ([0-9A-Fa-f]{2})", line)
+                extra = io_lines(int(m.group(1), 16), width) if m else ""
                 if not quiet:
-                    m = re.search(r"bits ([0-9A-Fa-f]{2})", line)
-                    extra = io_lines(int(m.group(1), 16), width) if m else ""
                     print("\r" + line + extra + " " * 10)
+                if err_lines is not None:
+                    err_lines.append(line + extra)
                 k = re.match(r"ERR (\d+) (\w+):", line)
                 if on_err and k:
                     on_err(int(k.group(1)), k.group(2))

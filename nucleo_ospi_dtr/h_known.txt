@@ -1,1 +1,2 @@
 loop 1 256 4366010 READ y81
+loop 1779033703 256 16754160 READ y81  # autocal 2026-12-08 80 MHz verification; byte 79 IO1 (A0 81 FC [01]); bad y80 (5%) y81 (15%), clean y82
