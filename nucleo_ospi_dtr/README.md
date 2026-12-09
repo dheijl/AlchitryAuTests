@@ -832,6 +832,39 @@ Results with `u1` (setup C, `l8 q1 k1`, 256 bytes):
 - With `u1` the throughput is limited by the CPU, not the bus: about 20-23
   MB/s one way. The full 160 MB/s at 80 MHz would need DMA (MDMA).
 
+#### FIFO threshold 16 and stall counters (2026-12-09)
+
+Does `u1` really keep CLK running? The Nucleo firmware now uses a FIFO
+threshold of 16 bytes (`u1` moves four 32-bit words per FIFO check instead
+of one) and counts stalls: `r<n>` prints, before `END`,
+
+```
+FIFO: write empty <transfers> (<polls>), read full <transfers> (<polls>)
+```
+
+(FLEVEL 0 seen during a write / 32 during a read, sampled once per 16
+bytes; details in the Nucleo_OSPI_DTR README, "FIFO threshold 16 and stall
+counters"). `loop_test.py` shows it as `Nucleo FIFO: ...`. 100,000 loop
+transfers at the recommended settings:
+
+| CLK    | write empty   | read full       |
+| ------ | ------------- | --------------- |
+| 80 MHz | 86 (0.09 %)   | 121 (0.12 %)    |
+| 90 MHz | 108 (0.1 %)   | 53,691 (54 %)   |
+
+- **80 MHz: CLK runs continuously in both directions**; the ~0.1 % are
+  interrupts delaying the loop now and then. So all `u1` results at 80 MHz
+  (calibration, 20M loop, 5M writes) were with a continuous clock.
+- **90 MHz: writes continuous, reads not.** A `DR` read blocks until the
+  value is back, and 5 blocking reads per 16 bytes take longer than the
+  bus's 89 ns; CLK pauses briefly in about half the read data phases. The
+  90 MHz read and loop results may be a little optimistic (pauses let the
+  lines settle); a continuous clock on reads at 90 MHz needs MDMA.
+- `quicktest.sh` (the four steps of "Checking a change without
+  recalibrating") ran clean with the threshold-16 firmware at 10/75/80/90
+  MHz; the transfer rate is ~64,000/s at all three high rates (per-transfer
+  overhead, not the bus).
+
 ### Write calibration (2026-12-07)
 
 First the data IDELAYs alone were made variable (opcode `0xD0`, `cw<n>`
@@ -1590,7 +1623,8 @@ decode of 2026-12-09) on the same wiring, this checks it with the current
 settings (see "Recommended settings per CLK rate" below), without running
 the calibration again. The write taps, `j` and `y` stay valid as long as
 the I/O timing in `timing.sh` (write setup/hold, read clock-to-out) is
-unchanged. Run the steps in order and stop at the first that fails:
+unchanged. Run the steps in order and stop at the first that fails
+(`quicktest.sh` runs all four):
 
 | Step | CLK    | command                                                                                                          | expected                                       |
 | ---- | ------ | ---------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
