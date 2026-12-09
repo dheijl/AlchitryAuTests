@@ -1,0 +1,32 @@
+== p0 u1 read
+12077/100000 transfers, 0 bad, 12,077/s, 49.47 MB/s  24156/100000 transfers, 0 bad, 12,078/s, 49.47 MB/s  36235/100000 transfers, 0 bad, 12,078/s, 49.47 MB/s  48313/100000 transfers, 0 bad, 12,078/s, 49.47 MB/s  60392/100000 transfers, 0 bad, 12,078/s, 49.47 MB/s  72470/100000 transfers, 0 bad, 12,078/s, 49.47 MB/s  84549/100000 transfers, 0 bad, 12,078/s, 49.47 MB/s  96628/100000 transfers, 0 bad, 12,078/s, 49.47 MB/s  Nucleo TIME: write none; read 100000 ideal 25800 ns, excess min/avg/max 16796/16849/18363 ns          
+Nucleo STEPS: avg per transfer, ns: total 82767 = fill 0 + clear 4718 + bus 44254 + check 33514 + status 0 + other 276; bus = command etc. 1034; read pre 100 phase 42649 post 470          
+100000/100000 transfers, 0 bad, 12,044/s, 49.33 MB/s  
+== p0 u1 write
+14875/100000 transfers, 0 bad, 14,875/s, 60.93 MB/s  29762/100000 transfers, 0 bad, 14,881/s, 60.95 MB/s  44650/100000 transfers, 0 bad, 14,883/s, 60.96 MB/s  59537/100000 transfers, 0 bad, 14,884/s, 60.97 MB/s  74424/100000 transfers, 0 bad, 14,885/s, 60.97 MB/s  89311/100000 transfers, 0 bad, 14,885/s, 60.97 MB/s  Nucleo TIME: write 100000 ideal 25710 ns, excess min/avg/max 5787/5812/7234 ns; read none          
+Nucleo STEPS: avg per transfer, ns: total 67150 = fill 31589 + clear 0 + bus 32920 + check 0 + status 2372 + other 265; bus = command etc. 1050; write pre 76 phase 31523 post 267          
+100000/100000 transfers, 0 bad, 14,835/s, 60.76 MB/s  
+== p0 u3 read
+13269/100000 transfers, 0 bad, 13,269/s, 54.35 MB/s  26543/100000 transfers, 0 bad, 13,272/s, 54.36 MB/s  39817/100000 transfers, 0 bad, 13,272/s, 54.36 MB/s  53090/100000 transfers, 0 bad, 13,272/s, 54.36 MB/s  66362/100000 transfers, 0 bad, 13,272/s, 54.36 MB/s  79634/100000 transfers, 0 bad, 13,272/s, 54.36 MB/s  92905/100000 transfers, 0 bad, 13,272/s, 54.36 MB/s  Nucleo TIME: write none; read 100000 ideal 25800 ns, excess min/avg/max 840/1050/1485 ns          
+Nucleo STEPS: avg per transfer, ns: total 75316 = fill 0 + clear 4718 + bus 36820 + check 33507 + status 0 + other 269; bus = command etc. 1078; read pre 630 phase 26850 post 8258          
+100000/100000 transfers, 0 bad, 13,238/s, 54.22 MB/s  
+== p0 u3 write
+13277/100000 transfers, 0 bad, 13,277/s, 54.38 MB/s  26565/100000 transfers, 0 bad, 13,282/s, 54.41 MB/s  39852/100000 transfers, 0 bad, 13,284/s, 54.41 MB/s  53140/100000 transfers, 0 bad, 13,285/s, 54.42 MB/s  66428/100000 transfers, 0 bad, 13,286/s, 54.42 MB/s  79715/100000 transfers, 0 bad, 13,286/s, 54.42 MB/s  93003/100000 transfers, 0 bad, 13,286/s, 54.42 MB/s  Nucleo TIME: write 100000 ideal 25710 ns, excess min/avg/max 610/689/825 ns; read none          
+Nucleo STEPS: avg per transfer, ns: total 75234 = fill 31650 + clear 0 + bus 40861 + check 0 + status 2420 + other 298; bus = command etc. 1047; write pre 13234 phase 26400 post 178          
+100000/100000 transfers, 0 bad, 13,254/s, 54.29 MB/s  
+== p1 u1 read
+12069/100000 transfers, 0 bad, 12,069/s, 49.43 MB/s  24149/100000 transfers, 0 bad, 12,074/s, 49.46 MB/s  36228/100000 transfers, 0 bad, 12,076/s, 49.46 MB/s  48308/100000 transfers, 0 bad, 12,077/s, 49.47 MB/s  60387/100000 transfers, 0 bad, 12,077/s, 49.47 MB/s  72467/100000 transfers, 0 bad, 12,078/s, 49.47 MB/s  84546/100000 transfers, 0 bad, 12,078/s, 49.47 MB/s  96625/100000 transfers, 0 bad, 12,078/s, 49.47 MB/s  Nucleo TIME: write none; read 100000 ideal 25800 ns, excess min/avg/max 16792/16845/18505 ns          
+Nucleo STEPS: avg per transfer, ns: total 82761 = fill 0 + clear 4718 + bus 44252 + check 33512 + status 0 + other 276; bus = command etc. 1034; read pre 100 phase 42645 post 470          
+100000/100000 transfers, 0 bad, 12,048/s, 49.35 MB/s  
+== p1 u1 write
+14874/100000 transfers, 0 bad, 14,874/s, 60.92 MB/s  29752/100000 transfers, 0 bad, 14,876/s, 60.93 MB/s  44630/100000 transfers, 0 bad, 14,877/s, 60.93 MB/s  59507/100000 transfers, 0 bad, 14,877/s, 60.94 MB/s  74385/100000 transfers, 0 bad, 14,877/s, 60.94 MB/s  89263/100000 transfers, 0 bad, 14,877/s, 60.94 MB/s  Nucleo TIME: write 100000 ideal 25710 ns, excess min/avg/max 5787/5812/7376 ns; read none          
+Nucleo STEPS: avg per transfer, ns: total 67190 = fill 31627 + clear 0 + bus 32920 + check 0 + status 2374 + other 265; bus = command etc. 1050; write pre 76 phase 31523 post 267          
+100000/100000 transfers, 0 bad, 14,832/s, 60.75 MB/s  
+== p1 u3 read
+13266/100000 transfers, 0 bad, 13,266/s, 54.34 MB/s  26543/100000 transfers, 0 bad, 13,272/s, 54.36 MB/s  39819/100000 transfers, 0 bad, 13,273/s, 54.37 MB/s  53095/100000 transfers, 0 bad, 13,274/s, 54.37 MB/s  66370/100000 transfers, 0 bad, 13,274/s, 54.37 MB/s  79646/100000 transfers, 0 bad, 13,274/s, 54.37 MB/s  92922/100000 transfers, 0 bad, 13,275/s, 54.37 MB/s  Nucleo TIME: write none; read 100000 ideal 25800 ns, excess min/avg/max 821/1050/1654 ns          
+Nucleo STEPS: avg per transfer, ns: total 75300 = fill 0 + clear 4718 + bus 36821 + check 33489 + status 0 + other 269; bus = command etc. 1080; read pre 630 phase 26850 post 8258          
+100000/100000 transfers, 0 bad, 13,243/s, 54.24 MB/s  
+== p1 u3 write
+13286/100000 transfers, 0 bad, 13,286/s, 54.42 MB/s  26573/100000 transfers, 0 bad, 13,286/s, 54.42 MB/s  39859/100000 transfers, 0 bad, 13,286/s, 54.42 MB/s  53146/100000 transfers, 0 bad, 13,286/s, 54.42 MB/s  66432/100000 transfers, 0 bad, 13,286/s, 54.42 MB/s  79718/100000 transfers, 0 bad, 13,286/s, 54.42 MB/s  93005/100000 transfers, 0 bad, 13,286/s, 54.42 MB/s  Nucleo TIME: write 100000 ideal 25710 ns, excess min/avg/max 596/689/854 ns; read none          
+Nucleo STEPS: avg per transfer, ns: total 75240 = fill 31656 + clear 0 + bus 40861 + check 0 + status 2420 + other 298; bus = command etc. 1047; write pre 13234 phase 26400 post 178          
+100000/100000 transfers, 0 bad, 13,257/s, 54.30 MB/s  

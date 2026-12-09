@@ -955,6 +955,35 @@ test (`u3`, 100,000 loop transfers each, read excess 254 minus 62 bytes):
 - Still to do: recalibrating / long runs with `u2` (`autocal.py` has
   `--access u2`, the default, since 2026-12-09).
 
+#### 4096-byte transfers (2026-12-09)
+
+The Nucleo takes `n<n>` up to 4096 now, `loop_test.py --length` too, for
+the PRBS modes only (`--mode read` / `write`, `--calibrate`,
+`--wcalibrate`, `--wauto`): this design checks PRBS writes of any length
+up to 64 KB (16-bit count) and sends PRBS reads of any length, but the
+loop buffer (`rx` RAM) is 256 bytes, so `--mode loop` / `loopprbs`,
+`--auto` and `--hcalibrate` stay at 256 (`loop_test.py` refuses, the
+Nucleo too). `autocal.py` stays at 256 (it verifies with loop transfers).
+
+Sweep at the recommended 80 and 90 MHz settings, 100,000 PRBS reads and
+writes each of 64, 256, 1024 and 4096 bytes, `u1` and `u2` (details and
+the table in the Nucleo_OSPI_DTR README, "4096-byte transfers"; raw
+output `sweep80.txt`, `sweep90.txt`):
+
+- **0 bad in all 3.2 million transfers**, 1.6 GB of them in 4 KB
+  transfers, also at 90 MHz `y60` (only `y59..y61` clean): long transfers
+  need no extra margin.
+- `u1` stalls CLK a lot on long reads (excess ≈ the ideal time at 4 KB)
+  and some on writes.
+- With MDMA the clock runs continuously over 4 KB: at 80 MHz with `u2`
+  (153 / 155 MB/s read / write on the bus), at 90 MHz with `u3` (174 MB/s;
+  `u2`'s SR polling cost ~2 % stalls there). `u3` is the default of
+  `autocal.py` now; `quicktest_u3.sh` is the `u3` version of
+  `quicktest_u2.sh`.
+- The MB/s `loop_test.py` prints are the firmware's per-transfer CPU
+  work (~130 us per 4 KB transfer: test data, compare, status), not the
+  bus; the firmware's `STEPS:` line splits that up.
+
 ### Write calibration (2026-12-07)
 
 First the data IDELAYs alone were made variable (opcode `0xD0`, `cw<n>`
