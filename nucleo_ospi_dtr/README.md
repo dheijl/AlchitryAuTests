@@ -303,8 +303,9 @@ from the PC through the Au's serial port.
   (`u0`) the HAL's byte-by-byte access stalls CLK between data cycles and
   the test doesn't run at bus speed (see "PRBS tests and a continuously
   running clock"). `u1` still stalls CLK, mostly in reads; `u2` (MDMA,
-  with the default `b2`) is the closest to a continuous clock: see
-  "Correction: `u1` stalls CLK too".
+  with the defaults `b2 x32`) keeps CLK running in both directions up to
+  90 MHz (apart from the end of some writes): see "Correction: `u1` stalls
+  CLK too" and "MDMA reads with 32-byte requests".
 
 The testbench first checks the input delay opcode (power-up taps in the
 status, PRBS writes at taps 0, 12, 24 and 5, per-line masks, no serial
@@ -871,8 +872,9 @@ transfers at the recommended settings:
   bus's 89 ns; CLK pauses briefly in about half the read data phases. The
   90 MHz read and loop results may be a little optimistic (pauses let the
   lines settle); a continuous clock on reads at 90 MHz needs MDMA.
-  (Correction: writes weren't continuous at 90 MHz either, and MDMA
-  doesn't give continuous reads above 75 MHz; see the next section.)
+  (Correction: writes weren't continuous at 90 MHz either; MDMA gives
+  continuous reads at 90 MHz with 32-byte requests; see the next two
+  sections.)
 - `quicktest.sh` (the four steps of "Checking a change without
   recalibrating") ran clean with the threshold-16 firmware at 10/75/80/90
   MHz; the transfer rate is ~64,000/s at all three high rates (per-transfer
@@ -908,13 +910,44 @@ length, fixed overhead doesn't, so the stall time is the excess of
 - **With MDMA (`u2`/`u3`, `b2`): writes continuous up to 90 MHz, reads up
   to 75 MHz**; reads at 80-90 MHz pause about one CLK cycle per 16 bytes
   (the MDMA's latency per FIFO request). The end of a 258-byte write
-  still stalls in ~30 % of the writes at 90 MHz.
+  still stalls in ~30 % of the writes at 90 MHz. (Fixed for reads with
+  32-byte requests, see the next section.)
 - `u1` has the higher transfer rate (~61,700/s against ~54,000/s): its
   setup per data phase is cheaper; the rate says nothing about stalls.
 - Details, and how MDMA got there (bursts, chained tail step, timing
   method): Nucleo_OSPI_DTR README, "u2: MDMA".
 - Not done yet: recalibrating and the long runs with `u2`
   (`autocal.py` still uses `u1`).
+
+#### MDMA reads with 32-byte requests (2026-12-09)
+
+The sharp step between 75 MHz (no read stalls) and 80 MHz (one CLK cycle
+per 16 bytes) pointed at a fixed cost per MDMA request rather than a
+throughput limit. New firmware setting `x<n>`: the bytes the MDMA moves
+per read request, `x32` (now the default) instead of 16. The request still
+comes at the FIFO threshold (16 bytes present); when the MDMA reads `DR`
+before the other 16 have arrived, the OCTOSPI holds that bus access until
+they have (RM0468, `OCTOSPI_DR`), so the data stays correct. Same length
+test (`u3`, 100,000 loop transfers each, read excess 254 minus 62 bytes):
+
+| read stall per extra 192 bytes | 80 MHz | 90 MHz |
+| ------------------------------ | ------ | ------ |
+| `x16 b2` (before)              | +160   | +177   |
+| `x32 b2` (default now)         | **0**  | **-34** |
+| `x32 b3` (one 8-beat burst)    | +16    | +4     |
+
+- **With `u2`/`u3` and `x32`, reads run with a continuous clock up to 90
+  MHz**, like the writes. The -34 ns is within the fixed overhead's spread.
+- So it was the per-request latency, not `DR` read throughput (the
+  "~165 MB/s" estimate in the firmware README was wrong).
+- `quicktest_u2.sh` (now sets `b2,x32` explicitly; the Nucleo keeps
+  settings between runs) with the recommended (`u1`-calibrated) settings:
+  0 bad in 1,000,000 loop transfers at each of 75/80/90 MHz, `read full`
+  0, read excess avg 285/365/223 ns. So the recommended settings also hold
+  with a continuous clock, at least for 1M loop transfers each.
+- Left: the end-of-write stall of 258-byte writes (`write empty` 0.2 % /
+  0.015 % / 32 % at 75/80/90 MHz), and recalibrating / long runs with
+  `u2` (`autocal.py` still uses `u1`).
 
 ### Write calibration (2026-12-07)
 
@@ -1887,9 +1920,10 @@ FIFO access makes CLK stall between data cycles**. With `u1` (2026-12-07,
 32-bit FIFO access; meant as a continuous clock, but reads still stall a
 lot and writes a little, see "Correction: `u1` stalls CLK too") reads
 still pass at 80 MHz, writes only up to 60 MHz (see "PRBS tests and a
-continuously running clock"). With MDMA (`u2`, 2026-12-09) writes run
-continuously up to 90 MHz and reads up to 75 MHz; the error rates there
-are not measured yet. 90 MHz may
+continuously running clock"). With MDMA (`u2`, 2026-12-09, 32-byte read
+requests) both directions run continuously up to 90 MHz (apart from the
+end of some writes), and the recommended settings pass 1,000,000 loop
+transfers at 75/80/90 MHz with it; long runs not done yet. 90 MHz may
 or may not work depending on the wiring (1.8e-4 errors per transfer here,
 stalled clock). 100-110 MHz passes long runs with friendly data and fails
 with random data.
@@ -1973,8 +2007,9 @@ calibrated (data and CLK IDELAYs, IO0 6 taps later than the other lines;
 "Write calibration" above), 80 MHz is clean in both directions with `u1`
 too (1,000,000 loop transfers). `u1` turned out not to be a continuous
 clock (reads stall a lot, writes a little; "Correction: `u1` stalls CLK
-too"); with MDMA (`u2`) only writes up to 90 MHz and reads up to 75 MHz
-run continuously, and the error rates with it are not measured yet.
+too"); with MDMA (`u2`, 32-byte read requests) both directions run
+continuously up to 90 MHz, and the recommended settings pass 1,000,000
+loop transfers at 75/80/90 MHz with it (long runs not done yet).
 With the stalled clock, 80 MHz is the realistic limit of this setup. 90 MHz (`k1 y64`) may or may
 not work depending on the wiring: it passed 2 x 10000 random lines, but
 the loop test found 1.8e-4 errors per transfer.
