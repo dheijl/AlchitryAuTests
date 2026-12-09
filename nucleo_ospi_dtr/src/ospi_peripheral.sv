@@ -125,15 +125,27 @@
 //  - BUFR (sck_fab): the logic in the fabric, on the falling edge only.
 //
 // Cycle n of a transaction is rising edge c_n then falling edge f_n.
-// Instruction bits are sampled at c_0..c_7 and decoded at f_7.
+// Instruction bits are sampled at c_0..c_7, stored at f_7 and decoded at f_8.
 //  - Write data cycle n (n >= 8): the controller sends the first transfer for
 //    c_n, the second for f_n; both are processed at f_(n+1).
 //  - Read data cycle k: the I/O cells send the first transfer at
 //    f_(7+DUMMY+k), the second at c_(8+DUMMY+k). Without DQS the controller
 //    samples each half a cycle later (plus its delay block).
 //  - With an address phase (PRBS opcodes) its bits are sampled at
-//    c_8..c_39, the seed is complete at f_39, and everything above moves 32
-//    cycles later (write data from cycle 40, dummy cycles from cycle 40).
+//    c_8..c_39, the seed is complete at f_39 (the LFSR is loaded from it at
+//    f_40), and everything above moves 32 cycles later (write data from
+//    cycle 40, dummy cycles from cycle 40).
+//
+// Half-cycle paths. The IDDR outputs change at a rising edge and the fabric
+// logic takes them at the falling edge after it: half a period, minus the
+// BUFIO/BUFR skew. So whatever the IDDR outputs feed at a falling edge is
+// kept to a register or one LUT (shift registers, write data, the PRBS
+// compare). The opcode is only stored at f_7 and decoded at f_8 (f_8 has
+// nothing else to do: no write data is complete yet and the first dummy
+// cycle is simply counted there); the seed is only stored at f_39, the LFSR
+// loaded from it at f_40 (a PRBS write's first data is processed at f_41,
+// a PRBS read's first byte loaded at f_(38+DUMMY)), and the line mask of a
+// set input delay is expanded in the clk domain.
 //
 // NCS high asynchronously sets `fresh` and puts the data pins and DQS in high
 // impedance, but only once it has lasted (ncs_end below): the Au's own read
@@ -152,7 +164,7 @@
 `default_nettype none
 
 module ospi_peripheral #(
-    parameter int DUMMY = 8,            // dummy cycles before read data, 2..15
+    parameter int DUMMY = 8,            // dummy cycles before read data, 3..15
     parameter int IN_DELAY = 0,         // IDELAY taps on the IO inputs at power-up, 0..31 (78 ps each)
     parameter int CLK_DELAY = 0         // IDELAY taps on CLK at power-up, 0..31
 ) (
@@ -179,8 +191,9 @@ module ospi_peripheral #(
     output logic [7:0] dbg_op = 8'hA5
 );
 
-    if (DUMMY < 2 || DUMMY > 15)
-        $error("DUMMY must be 2..15");
+    // 3: the opcode is decoded at f_8, the first dummy cycle (see above)
+    if (DUMMY < 3 || DUMMY > 15)
+        $error("DUMMY must be 3..15");
     if (IN_DELAY < 0 || IN_DELAY > 31)
         $error("IN_DELAY must be 0..31");
     if (CLK_DELAY < 0 || CLK_DELAY > 31)
@@ -227,6 +240,7 @@ module ospi_peripheral #(
 
     typedef enum logic [2:0] {
         INSTR,      // receiving the opcode
+        DECODE,     // f_8: decode the opcode stored at f_7
         ADDR,       // receiving the seed (PRBS opcodes)
         DUMMY_CYC,  // read: waiting for the data phase
         RD,         // read data: the next falling edge launches a cycle
@@ -262,14 +276,15 @@ module ospi_peripheral #(
     assign ncs_idle = ncs_hi;
 
     // ------------------------------------------------- input delay loading
-    // dly_tap / dly_mask are set at f_39 of a 0xD0 transaction (SCK domain)
+    // dly_tap / dly_mask are set at f_39 of a 0xD0 transaction (SCK domain,
+    // straight from the address bits; mask 0 = all lines is handled here)
     // and dly_req toggles. The toggle is synchronised to clk; once NCS is
     // high (CLK stopped, so dly_tap and dly_mask are stable) the IDELAYs of
     // the lines in dly_mask (or CLK, with dly_clk) load dly_tap. At
     // power-up the lines load IN_DELAY, CLK CLK_DELAY (VAR_LOAD ignores
     // IDELAY_VALUE).
     logic [4:0] dly_tap  = 5'(IN_DELAY);    // SCK domain
-    logic [7:0] dly_mask = '1;
+    logic [7:0] dly_mask = '0;              // as received, 0 = all lines
     logic       dly_clk  = 1'b0;
     logic       dly_req  = 1'b0;
 
@@ -300,7 +315,7 @@ module ospi_peripheral #(
                 ckd_ld  <= 1'b1;
                 ckd_cin <= dly_tap;
             end else begin
-                dly_ld  <= dly_mask;
+                dly_ld  <= dly_mask == '0 ? 8'hff : dly_mask;
                 dly_cin <= dly_tap;
             end
         end
@@ -431,10 +446,10 @@ module ospi_peripheral #(
     phase_t     phase   = SKIP;
     width_t     width   = W1;
     logic [2:0] ibit    = '0;       // instruction bits received
-    logic [6:0] ishift  = '0;       // instruction bits so far
+    logic [7:0] ishift  = '0;       // instruction bits so far; at f_8 the opcode
     logic [3:0] dcnt    = '0;       // dummy cycles left
     logic [1:0] sl      = '0;       // 1 line: cycle within the byte (2 bits each)
-    logic       wfirst  = 1'b0;     // write: f_8, nothing to process yet
+    logic       wfirst  = 1'b0;     // PRBS write: f_40, nothing to process yet
     logic [7:0] d0_prev = '0;       // write: first transfer of the previous cycle
     logic [5:0] wsh     = '0;       // write, 1 line: bits of the current byte so far
     logic [7:0] rd_b0   = 8'hff;    // read: the byte(s) being sent
@@ -449,6 +464,7 @@ module ospi_peripheral #(
     // PRBS state
     logic [31:0] lfsr      = SEED0;
     logic [31:0] last_seed = '0;    // status: the last seed received
+    logic        lfsr_ld   = 1'b0;  // f_40: load the LFSR from last_seed
     logic        pchk      = 1'b0;  // PRBS write: check the incoming bytes
     logic        pw_pend   = 1'b0;  // a PRBS write is not counted yet
     // The incoming bytes are complete only half a period before the falling
@@ -466,10 +482,10 @@ module ospi_peripheral #(
     logic [31:0] pw_xfers  = '0;    // PRBS writes counted
     logic [31:0] pw_badx   = '0;    //   with a bad byte
 
-    logic [7:0] op;
-    assign op = {ishift, in_r[0]};
+    logic [7:0] op;                 // the instruction bits, at f_7 all 8
+    assign op = {ishift[6:0], in_r[0]};
 
-    logic [31:0] seed;              // the address, at f_39
+    logic [31:0] seed;              // the address, complete at f_39
     assign seed = {ashift, in_r[0]};
 
     logic [31:0] l8, l16;           // the LFSR 1 and 2 bytes on
@@ -571,12 +587,19 @@ module ospi_peripheral #(
             // f_0: instruction bit 7
             phase    <= INSTR;
             ibit     <= 3'd1;
-            ishift   <= {6'b0, in_r[0]};
+            ishift   <= {7'b0, in_r[0]};
+            lfsr_ld  <= 1'b0;
             rd_addr  <= '0;
             rx_count <= '0;
             last_rd  <= 1'b0;
             last_wr  <= 1'b0;
         end else begin
+            // f_40 of a PRBS read or write: nothing else changes the LFSR
+            // here (no write data yet, a read's first load comes later)
+            if (lfsr_ld) begin
+                lfsr_ld <= 1'b0;
+                lfsr    <= last_seed == '0 ? SEED0 : last_seed;
+            end
             case (phase)
                 INSTR: begin
                     // f_1: count the PRBS write that ended before this
@@ -587,68 +610,80 @@ module ospi_peripheral #(
                         if (pw_bad != '0)
                             pw_badx <= pw_badx + 32'd1;
                     end
-                    ishift <= op[6:0];
+                    // at f_7 this stores the whole opcode: decoded at f_8,
+                    // a full period later (see the top of this file)
+                    ishift <= op;
                     ibit   <= ibit + 3'd1;
                     sl     <= '0;
-                    wfirst <= 1'b1;
-                    dcnt   <= 4'(DUMMY - 1);
-                    acnt   <= '0;
-                    if (ibit == 3'd7) begin
-                        dbg_op <= op;   // DEBUG
-                        phase <= SKIP;
-                        src   <= S_TX;
-                        pchk  <= 1'b0;
-                        addr_dly <= 1'b0;
-                        case (op)
-                            OP_WRITE_1: begin phase <= WR;        width <= W1; last_wr <= 1'b1; end
-                            OP_WRITE_4: begin phase <= WR;        width <= W4; last_wr <= 1'b1; end
-                            OP_WRITE_8: begin phase <= WR;        width <= W8; last_wr <= 1'b1; end
-                            OP_READ_1:  begin phase <= DUMMY_CYC; width <= W1; last_rd <= 1'b1; end
-                            OP_READ_4:  begin phase <= DUMMY_CYC; width <= W4; last_rd <= 1'b1; end
-                            OP_READ_8:  begin phase <= DUMMY_CYC; width <= W8; last_rd <= 1'b1; end
-                            // loopback: no last_wr / last_rd, see the top of this file
-                            OP_WRITE_1 + OP_LOOP: begin phase <= WR;        width <= W1; end
-                            OP_WRITE_4 + OP_LOOP: begin phase <= WR;        width <= W4; end
-                            OP_WRITE_8 + OP_LOOP: begin phase <= WR;        width <= W8; end
-                            OP_READ_1 + OP_LOOP:  begin phase <= DUMMY_CYC; width <= W1; src <= S_LOOP; end
-                            OP_READ_4 + OP_LOOP:  begin phase <= DUMMY_CYC; width <= W4; src <= S_LOOP; end
-                            OP_READ_8 + OP_LOOP:  begin phase <= DUMMY_CYC; width <= W8; src <= S_LOOP; end
-                            // PRBS: the seed first; no last_wr / last_rd either
-                            OP_PW_1: begin phase <= ADDR; width <= W1; addr_rd <= 1'b0; pchk <= 1'b1; end
-                            OP_PW_4: begin phase <= ADDR; width <= W4; addr_rd <= 1'b0; pchk <= 1'b1; end
-                            OP_PW_8: begin phase <= ADDR; width <= W8; addr_rd <= 1'b0; pchk <= 1'b1; end
-                            OP_PR_1: begin phase <= ADDR; width <= W1; addr_rd <= 1'b1; src <= S_PRBS; end
-                            OP_PR_4: begin phase <= ADDR; width <= W4; addr_rd <= 1'b1; src <= S_PRBS; end
-                            OP_PR_8: begin phase <= ADDR; width <= W8; addr_rd <= 1'b1; src <= S_PRBS; end
-                            OP_ST_1: begin phase <= DUMMY_CYC; width <= W1; src <= S_STAT; end
-                            OP_ST_4: begin phase <= DUMMY_CYC; width <= W4; src <= S_STAT; end
-                            OP_ST_8: begin phase <= DUMMY_CYC; width <= W8; src <= S_STAT; end
-                            OP_DLY:  begin phase <= ADDR; addr_dly <= 1'b1; end
-                            default: ;
-                        endcase
-                    end
+                    if (ibit == 3'd7)
+                        phase <= DECODE;
+                end
+                DECODE: begin
+                    // f_8. Address bit 31 was sampled at c_8: keep it, an
+                    // address phase continues from bit 30 at f_9.
+                    ashift <= seed[30:0];
+                    acnt   <= 5'd1;
+                    // a write's first data cycle (8) is processed at f_9
+                    wfirst <= 1'b0;
+                    // f_8 is the first dummy cycle: DUMMY - 2 left from f_9
+                    dcnt   <= 4'(DUMMY - 2);
+                    dbg_op <= ishift;   // DEBUG
+                    phase  <= SKIP;
+                    src    <= S_TX;
+                    pchk   <= 1'b0;
+                    addr_dly <= 1'b0;
+                    case (ishift)
+                        OP_WRITE_1: begin phase <= WR;        width <= W1; last_wr <= 1'b1; end
+                        OP_WRITE_4: begin phase <= WR;        width <= W4; last_wr <= 1'b1; end
+                        OP_WRITE_8: begin phase <= WR;        width <= W8; last_wr <= 1'b1; end
+                        OP_READ_1:  begin phase <= DUMMY_CYC; width <= W1; last_rd <= 1'b1; end
+                        OP_READ_4:  begin phase <= DUMMY_CYC; width <= W4; last_rd <= 1'b1; end
+                        OP_READ_8:  begin phase <= DUMMY_CYC; width <= W8; last_rd <= 1'b1; end
+                        // loopback: no last_wr / last_rd, see the top of this file
+                        OP_WRITE_1 + OP_LOOP: begin phase <= WR;        width <= W1; end
+                        OP_WRITE_4 + OP_LOOP: begin phase <= WR;        width <= W4; end
+                        OP_WRITE_8 + OP_LOOP: begin phase <= WR;        width <= W8; end
+                        OP_READ_1 + OP_LOOP:  begin phase <= DUMMY_CYC; width <= W1; src <= S_LOOP; end
+                        OP_READ_4 + OP_LOOP:  begin phase <= DUMMY_CYC; width <= W4; src <= S_LOOP; end
+                        OP_READ_8 + OP_LOOP:  begin phase <= DUMMY_CYC; width <= W8; src <= S_LOOP; end
+                        // PRBS: the seed first; no last_wr / last_rd either
+                        OP_PW_1: begin phase <= ADDR; width <= W1; addr_rd <= 1'b0; pchk <= 1'b1; end
+                        OP_PW_4: begin phase <= ADDR; width <= W4; addr_rd <= 1'b0; pchk <= 1'b1; end
+                        OP_PW_8: begin phase <= ADDR; width <= W8; addr_rd <= 1'b0; pchk <= 1'b1; end
+                        OP_PR_1: begin phase <= ADDR; width <= W1; addr_rd <= 1'b1; src <= S_PRBS; end
+                        OP_PR_4: begin phase <= ADDR; width <= W4; addr_rd <= 1'b1; src <= S_PRBS; end
+                        OP_PR_8: begin phase <= ADDR; width <= W8; addr_rd <= 1'b1; src <= S_PRBS; end
+                        OP_ST_1: begin phase <= DUMMY_CYC; width <= W1; src <= S_STAT; end
+                        OP_ST_4: begin phase <= DUMMY_CYC; width <= W4; src <= S_STAT; end
+                        OP_ST_8: begin phase <= DUMMY_CYC; width <= W8; src <= S_STAT; end
+                        OP_DLY:  begin phase <= ADDR; addr_dly <= 1'b1; end
+                        default: ;
+                    endcase
                 end
                 ADDR: begin
                     ashift <= seed[30:0];
                     acnt   <= acnt + 5'd1;
                     if (acnt == 5'd31) begin
-                        // f_39: the seed is complete. dcnt, wfirst and sl
-                        // still have the values INSTR gave them.
+                        // f_39: the seed is complete. It is only stored
+                        // here (a full period before it is used, see the
+                        // top of this file); sl still has INSTR's value.
+                        // f_40 is the first dummy cycle (read) or has no
+                        // data to process (write).
+                        dcnt   <= 4'(DUMMY - 1);
+                        wfirst <= 1'b1;
                         if (addr_dly) begin
                             // set input delay: loaded once NCS is high
                             phase    <= SKIP;
                             dly_tap  <= seed[12:8];
-                            dly_mask <= seed[23:16] == '0 ? 8'hff : seed[23:16];
+                            dly_mask <= seed[23:16];
                             dly_clk  <= seed[24];
                             dly_req  <= ~dly_req;
                         end else begin
                             last_seed <= seed;
-                            lfsr      <= seed == '0 ? SEED0 : seed;
+                            lfsr_ld   <= 1'b1;
                             phase     <= addr_rd ? DUMMY_CYC : WR;
                         end
-                        // a PRBS write starts: new statistics (here and
-                        // not at the decode, where the last opcode bit
-                        // arrives only half a period before)
+                        // a PRBS write starts: new statistics
                         if (!addr_rd && !addr_dly) begin
                             pw_pend  <= 1'b1;
                             pw_cnt   <= '0;
@@ -695,7 +730,7 @@ module ospi_peripheral #(
         cq_d1 <= diff1;
 
         // stage 2, one falling edge later (also at f_0). width is still
-        // that of the write: it only changes at f_7.
+        // that of the write: it only changes at f_8.
         if (cq_v) begin
             pw_cnt  <= pw_cnt + (width == W8 ? 16'd2 : 16'd1);
             pw_bad  <= pw_bad + 16'(bad0) + 16'(bad1);

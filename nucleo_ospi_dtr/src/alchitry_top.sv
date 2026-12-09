@@ -27,11 +27,11 @@ module alchitry_top (
     output logic       drq      // transfer request to the Nucleo
 );
 
-    // Dummy cycles before read data, 2..15. Must match the Nucleo's d<n>
+    // Dummy cycles before read data, 3..15. Must match the Nucleo's d<n>
     // (default 8; serial_test.py -i ...,d<n>). The Nucleo's setting changes at
     // run time, this one only with a rebuild and reflash. A mismatch shifts
     // every READ by the difference (writes are not affected). Fewer cycles
-    // save little: 6 of ~114 cycles for a 196-byte octal DTR read at DUMMY = 2.
+    // save little: 5 of ~114 cycles for a 196-byte octal DTR read at DUMMY = 3.
     // RM0468 recommends at least 6 with DQS.
     localparam int DUMMY = 8;
 

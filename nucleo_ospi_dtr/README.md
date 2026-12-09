@@ -336,12 +336,12 @@ by CLK, worst slack in ns:
 
 | CLK     | write setup | write hold | sck internal |
 | ------- | ----------- | ---------- | ------------ |
-| 50 MHz  | 2.65        | 2.69       | 5.75         |
-| 75 MHz  | 0.98        | 1.02       | 2.41         |
-| 100 MHz | 0.15        | 0.19       | 0.75         |
-| 110 MHz | -0.08       | -0.04      | 0.29         |
-| 125 MHz | -0.35       | -0.31      | -0.26        |
-| 140 MHz | -0.57       | -0.53      | -0.68        |
+| 50 MHz  | 2.65        | 2.69       | 5.89         |
+| 75 MHz  | 0.98        | 1.02       | 2.56         |
+| 100 MHz | 0.15        | 0.19       | 0.89         |
+| 110 MHz | -0.08       | -0.04      | 0.43         |
+| 125 MHz | -0.35       | -0.31      | -0.11        |
+| 140 MHz | -0.57       | -0.53      | -0.54        |
 
 (With the PRBS opcodes, the input/CLK delay opcode and the CLK IDELAY,
 power-up taps. The PRBS write check is pipelined: the IDDR data arrives
@@ -349,7 +349,14 @@ half a period before the falling edge that processes it, and a compare
 plus counter in that half period cost 1.2 ns of slack. The tap bytes in the
 status lowered sck internal by 0.35 ns at 100 MHz. The CLK IDELAY's own
 spread between corners cost about 0.75 ns of write window: setup + hold
-was 1.05 ns at 100 MHz with the data IDELAY only.) Each step of s (one tap)
+was 1.05 ns at 100 MHz with the data IDELAY only.) Since 2026-12-09 the
+opcode is stored at f_7 and decoded at f_8, and a PRBS seed is stored at
+f_39 and loaded into the LFSR at f_40 (the mask 0 = all lines of `0xD0` is
+expanded in the clk domain), so DUMMY must be at least 3. Before that these
+were the worst sck internal paths (IDDR at a rising edge -> 2..4 LUTs -> the
+falling edge after it, half a period); now they have 1.5..2.1 ns at
+100 MHz, and the worst is the write data into the receive buffer (IDDR ->
+1 LUT -> distributed RAM, also half a period), at 0.89 ns. Each step of s (one tap)
 moves the sample point 78 ps. The read clock-to-out is 3.44..9.13 ns now
 (was 3.19..8.30), the CLK IDELAY's own delay; DQS moves with the data.
 
@@ -1575,6 +1582,38 @@ fails on one line is a wire, not timing. After re-seating IO2:
 - The old harvest files (`autocal_20261208_201758/h*.txt`, `h80*.txt`,
   `h_auto.txt`) belong to the old wiring; only `h_known.txt` and this run's
   `h<f>.txt` are worth replaying now.
+
+### Checking a change without recalibrating
+
+After a significant change to the Au design (for example the f_8 opcode
+decode of 2026-12-09) on the same wiring, this checks it with the current
+settings (see "Recommended settings per CLK rate" below), without running
+the calibration again. The write taps, `j` and `y` stay valid as long as
+the I/O timing in `timing.sh` (write setup/hold, read clock-to-out) is
+unchanged. Run the steps in order and stop at the first that fails:
+
+| Step | CLK    | command                                                                                                          | expected                                       |
+| ---- | ------ | ---------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| 1    | 10 MHz | `./loop_test.py -n 10000 -i f10,l8,q1,k1,y64,u1`                                                                 | clean, always                                  |
+| 2    | 75 MHz | `./loop_test.py -n 1000000 -i f75,l8,q1,k1,y70,u1,j17,i0:1,i5:2,i16:4,i6:8,i11:10,i8:20,i19:40,i7:80`             | clean                                          |
+| 3    | 80 MHz | `./loop_test.py -n 1000000 -i f80,l8,q1,k1,y66,u1,j17,i0:1,i5:2,i18:4,i6:8,i11:10,i8:a0,i21:40`                   | clean                                          |
+| 4    | 90 MHz | `./loop_test.py -n 1000000 -i f90,l8,q1,k1,y63,u1,j15,i0:1,i4:2,i18:4,i5:8,i10:10,i8:a0,i22:40`                   | clean, or a rare IO0/IO7 error (no margin)     |
+
+- **10 MHz** has no timing to speak of, so an error there is a logic or
+  format error (the change itself, a `DUMMY` mismatch, a wrong build) or a
+  loose wire, not timing. Don't go on to the higher rates before it is
+  clean.
+- **1,000,000 transfers** (256 bytes each way) take well under a minute at
+  75-90 MHz: enough to catch a broken change or a shifted window, which
+  fails every transfer or a large fraction of them. It does not prove the
+  last bit of margin; for that, the 20,000,000-transfer verification of
+  "Calibrating from scratch" step 6.
+- **90 MHz** has 1e-6 errors one tap away from its settings (IO0 writes,
+  IO7 reads), so a single error in 1,000,000 there is not by itself a sign
+  that the change broke something; many are.
+- If 75 or 80 MHz fail but 10 MHz is clean, compare `timing.sh` with the
+  table in "Timing": if the I/O numbers moved, recalibrate (from step 3 of
+  "Calibrating from scratch").
 
 ### Calibrating from scratch
 
