@@ -303,8 +303,8 @@ from the PC through the Au's serial port.
   (`u0`) the HAL's byte-by-byte access stalls CLK between data cycles and
   the test doesn't run at bus speed (see "PRBS tests and a continuously
   running clock"). `u1` still stalls CLK, mostly in reads; `u2` (MDMA,
-  with the defaults `b2 x32`) keeps CLK running in both directions up to
-  90 MHz (apart from the end of some writes): see "Correction: `u1` stalls
+  with the defaults `b2 x32 a2`) keeps CLK running in both directions up
+  to 90 MHz: see "Correction: `u1` stalls
   CLK too" and "MDMA reads with 32-byte requests".
 
 The testbench first checks the input delay opcode (power-up taps in the
@@ -945,9 +945,15 @@ test (`u3`, 100,000 loop transfers each, read excess 254 minus 62 bytes):
   0 bad in 1,000,000 loop transfers at each of 75/80/90 MHz, `read full`
   0, read excess avg 285/365/223 ns. So the recommended settings also hold
   with a continuous clock, at least for 1M loop transfers each.
-- Left: the end-of-write stall of 258-byte writes (`write empty` 0.2 % /
-  0.015 % / 32 % at 75/80/90 MHz), and recalibrating / long runs with
-  `u2` (`autocal.py` still uses `u1`).
+- Left then: the end-of-write stall of 258-byte writes (`write empty`
+  0.2 % / 0.015 % / 32 % at 75/80/90 MHz). Fixed the same day with `a2`
+  (now the firmware default): the CPU writes the first n % 4 + 16 bytes,
+  the MDMA the rest in 32-bit bursts, so there's no tail step; write
+  excess ~300-320 ns flat over 75-90 MHz, 0 bad (Nucleo_OSPI_DTR README,
+  "Write tail"). **So with `u2` both directions run with a continuous
+  clock up to 90 MHz, also for 258-byte writes.**
+- Still to do: recalibrating / long runs with `u2` (`autocal.py` still
+  uses `u1`).
 
 ### Write calibration (2026-12-07)
 
@@ -1921,8 +1927,8 @@ FIFO access makes CLK stall between data cycles**. With `u1` (2026-12-07,
 lot and writes a little, see "Correction: `u1` stalls CLK too") reads
 still pass at 80 MHz, writes only up to 60 MHz (see "PRBS tests and a
 continuously running clock"). With MDMA (`u2`, 2026-12-09, 32-byte read
-requests) both directions run continuously up to 90 MHz (apart from the
-end of some writes), and the recommended settings pass 1,000,000 loop
+requests, `a2` CPU head on writes) both directions run continuously up
+to 90 MHz, and the recommended settings pass 1,000,000 loop
 transfers at 75/80/90 MHz with it; long runs not done yet. 90 MHz may
 or may not work depending on the wiring (1.8e-4 errors per transfer here,
 stalled clock). 100-110 MHz passes long runs with friendly data and fails

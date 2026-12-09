@@ -167,6 +167,7 @@ NUCLEO_SETTINGS = {
     "u": ("FIFO access (0 = HAL bytes, 1 = 32-bit, 2 = MDMA, 3 = MDMA quiet wait)", range(4)),
     "b": ("MDMA bursts (0 = single, 1 = SRAM side, 2 = SRAM and DR, 3 = 8 beats on x32 reads)", range(4)),
     "x": ("MDMA bytes per read request", (16, 32)),
+    "a": ("MDMA write tail (0 = chained byte step, 1 = 16-bit accesses for even lengths, 2 = CPU writes the head)", range(3)),
     "i": ("Au input delay tap (all lines, or i<n>:<hex mask>)", range(32)),
     "j": ("Au CLK input delay tap", range(32)),
 }
