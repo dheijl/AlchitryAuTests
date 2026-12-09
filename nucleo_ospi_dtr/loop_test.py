@@ -112,7 +112,9 @@ Things to know:
     --wauto also cwh<n>.
   - -i takes the same settings as serial_test.py (f, l, q, d, y, k, w, u,
     i, j; e has no effect here). Without -i the Nucleo keeps its current settings.
-  - --length must be even (2..256), as for the Nucleo's other DTR transfers.
+  - --length must be even (2..4096), as for the Nucleo's other DTR transfers;
+    loop transfers (--mode loop/loopprbs, --auto, --hcalibrate) at most 256
+    (the Au's receive buffer), PRBS reads/writes up to 4096.
   - Transfer i of a run gets the same data for the same --seed and
     --length, so a failing run can be repeated exactly.
   - The ST-LINK port must not be open in another program.
@@ -130,6 +132,8 @@ from serial_test import find_port, nucleo_init, parse_init
 
 FIRMWARE = "Nucleo_OSPI_DTR"
 LEN_EVEN = True             # DTR: the Nucleo takes even lengths only
+MAX_LEN = 4096              # the Nucleo's MAX_LEN (n<n>)
+LOOP_MAX = 256              # loop transfers: the Au's receive buffer (au::LOOP_MAX)
 MODES = {"loop": 0, "read": 1, "write": 2, "loopprbs": 3}  # m<n>
 
 
@@ -859,7 +863,7 @@ def main():
     ap.add_argument("-n", "--count", type=int, default=10000,
                     help="transfers (default 10000; 0 = until Ctrl-C)")
     ap.add_argument("--length", type=int, default=256,
-                    help="bytes per transfer, even, 2..256 (default 256)")
+                    help=f"bytes per transfer, even, 2..{MAX_LEN} (default 256); loop transfers (--mode loop/loopprbs, --auto, --hcalibrate) at most {LOOP_MAX}")
     ap.add_argument("--seed", type=int, default=1,
                     help="seed for the data (default 1)")
     ap.add_argument("--only", metavar="T", type=int, default=0,
@@ -912,8 +916,8 @@ def main():
 
     if args.count < 0:
         sys.exit("--count must be 0 or more")
-    if not 1 <= args.length <= 256 or (LEN_EVEN and args.length % 2):
-        sys.exit("--length must be " + ("even, 2..256" if LEN_EVEN else "1..256"))
+    if not 1 <= args.length <= MAX_LEN or (LEN_EVEN and args.length % 2):
+        sys.exit("--length must be " + (f"even, 2..{MAX_LEN}" if LEN_EVEN else f"1..{MAX_LEN}"))
     if not 0 <= args.seed <= 0xFFFFFFFF:
         sys.exit("--seed must be 0..4294967295")
     if not 0 <= args.only <= 0xFFFFFFFF:
@@ -973,6 +977,13 @@ def main():
         if wlen != args.length:
             print(f"--wharvest: the transfers are {wlen} bytes, using --length {wlen}")
             args.length = wlen
+    loop_use = [what for what, on in (
+        (f"--mode {args.mode}", args.mode in ("loop", "loopprbs") and not args.cal_only),
+        ("--auto", args.auto), ("--hcalibrate", args.hcalibrate is not None)) if on]
+    if args.length > LOOP_MAX and loop_use:
+        sys.exit(f"--length {args.length}: {', '.join(loop_use)} use(s) loop transfers, at most {LOOP_MAX} bytes"
+                 " (the Au's receive buffer); --mode read/write and --calibrate/--wcalibrate/--wauto take up to"
+                 f" {MAX_LEN}")
     init_cmds = []
     if args.init:
         try:

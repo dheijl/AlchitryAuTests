@@ -1575,10 +1575,12 @@ and final `-i` line), `results.json`, and per rate the harvest files
 rate. All counts are options (`--help`); `--taps` sets the Au's taps to
 start from.
 
-`--access` picks the FIFO access for every step: `u2` (default since
-2026-12-09) = MDMA with `b2,x32,a2`, set explicitly because the Nucleo
+`--access` picks the FIFO access for every step: `u3` (default since
+2026-12-09, after the third run) = MDMA with `b2,x32,a2` and the CPU off
+the bus during the data phase, set explicitly because the Nucleo
 keeps its settings between runs, so the clock runs continuously in both
-directions up to 90 MHz; `u1` = 32-bit CPU access as in the 2026-12-08
+directions up to 90 MHz; `u2` = the same with SR polling for the FIFO
+counters (the third run; ~2 % CLK stalls at 90 MHz on 4 KB transfers); `u1` = 32-bit CPU access as in the 2026-12-08
 runs below (CLK stalls on longer transfers, see "Correction: `u1` stalls
 CLK too"). The calibration commands (`c`, `cw`, `ch`, `cwh`) use the same
 access as the loop runs; data phases under 32 bytes (status reads) are
@@ -1788,6 +1790,14 @@ unchanged. Run the steps in order and stop at the first that fails
 - **90 MHz** has 1e-6 errors one tap away from its settings (IO0 writes,
   IO7 reads), so a single error in 1,000,000 there is not by itself a sign
   that the change broke something; many are.
+- The table uses `u1` (CPU FIFO access) with the `u1`-calibrated settings.
+  The same four steps with MDMA and the settings of "Recommended settings
+  per CLK rate" (`u2`-calibrated, 2026-12-09): `quicktest_u3.sh` (`u3`:
+  the CPU stays off the bus during the data phase, continuous CLK, TIME
+  line only; the one to use) and `quicktest_u2.sh` (`u2`: also prints the
+  FIFO counters, but its SR polling costs ~2 % CLK stalls at 90 MHz on
+  4 KB transfers; at 256 bytes the two are within noise). Both ran clean
+  (1,000,000 at each of 75/80/90 MHz).
 - If 75 or 80 MHz fail but 10 MHz is clean, compare `timing.sh` with the
   table in "Timing": if the I/O numbers moved, recalibrate (from step 3 of
   "Calibrating from scratch").
@@ -1847,14 +1857,20 @@ again at step 3; after changing only `j` or `i` by hand, repeat step 5.
 With MDMA (`u2`, continuous clock in both directions) and IO1 and IO4
 twisted with GND, `autocal.py` found (2026-12-09, see "Third run: MDMA
 (`u2`), continuous clock"); 20,000,000 loop transfers and 5,000,000 PRBS
-writes clean at each rate:
+writes clean at each rate. The settings below use `u3` instead of `u2`
+(same MDMA, but the CPU doesn't poll SR during the data phase): at 90 MHz
+and 4096 bytes `u2`'s polling cost ~2 % CLK stalls (TIME excess read
+1020 / write 1174 ns, `u3` 605 / 758 ns, the same as at 64 bytes). Same
+data path, so the calibration holds; `u2` only for its FIFO counters.
+`quicktest_u3.sh` runs these three (plus 10 MHz), `quicktest_u2.sh` the
+same with `u2`.
 
-- **80 MHz: `-i f80,l8,q1,k1,y62,u2,b2,x32,a2,j16,i0:1,i4:a,i17:4,i10:10,i7:a0,i21:40`**,
+- **80 MHz: `-i f80,l8,q1,k1,y62,u3,b2,x32,a2,j16,i0:1,i4:a,i17:4,i10:10,i7:a0,i21:40`**,
   43 clean `y` values (`y41..y83`), `y` ±2 and `j` ±2 clean. The rate
   to use.
-- **75 MHz: `-i f75,l8,q1,k1,y69,u2,b2,x32,a2,j17,i0:1,i4:2,i17:4,i5:8,i10:10,i8:20,i19:40,i7:80`**,
+- **75 MHz: `-i f75,l8,q1,k1,y69,u3,b2,x32,a2,j17,i0:1,i4:2,i17:4,i5:8,i10:10,i8:20,i19:40,i7:80`**,
   53 clean `y` values (`y43..y95`), margins clean.
-- **90 MHz: `-i f90,l8,q1,k1,y60,u2,b2,x32,a2,j15,i0:1,i4:2,i17:4,i3:8,i10:10,i8:20,i22:40,i7:80`**
+- **90 MHz: `-i f90,l8,q1,k1,y60,u3,b2,x32,a2,j15,i0:1,i4:2,i17:4,i3:8,i10:10,i8:20,i22:40,i7:80`**
   (180 MB/s on the bus), 3 clean `y` values (`y59..y61`), IO0 write window
   3 taps (`j17` 1.7e-5). Works, without margin.
 

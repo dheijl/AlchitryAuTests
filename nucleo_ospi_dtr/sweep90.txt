@@ -1,0 +1,64 @@
+== u1 64 read
+Nucleo TIME: write none; read 100000 ideal 532 ns, excess min/avg/max 880/967/1890 ns          
+Nucleo FIFO: write empty 0 (0), read full 100000 (100015)          
+100000/100000 transfers, 0 bad, 177,936/s, 11.39 MB/s  
+== u1 64 write
+Nucleo TIME: write 100000 ideal 454 ns, excess min/avg/max 749/781/1334 ns; read none          
+Nucleo FIFO: write empty 17 (17), read full 0 (0)          
+100000/100000 transfers, 0 bad, 146,413/s, 9.37 MB/s  
+== u1 256 read
+76593/100000 transfers, 0 bad, 76,593/s, 19.61 MB/s  Nucleo TIME: write none; read 100000 ideal 1600 ns, excess min/avg/max 2270/2354/3732 ns          
+Nucleo FIFO: write empty 0 (0), read full 99996 (132795)          
+100000/100000 transfers, 0 bad, 76,220/s, 19.51 MB/s  
+== u1 256 write
+97338/100000 transfers, 0 bad, 97,338/s, 24.92 MB/s  Nucleo TIME: write 100000 ideal 1521 ns, excess min/avg/max 1110/1110/1645 ns; read none          
+Nucleo FIFO: write empty 206 (206), read full 0 (0)          
+100000/100000 transfers, 0 bad, 96,432/s, 24.69 MB/s  
+== u1 1024 read
+23162/100000 transfers, 0 bad, 23,162/s, 23.72 MB/s  46326/100000 transfers, 0 bad, 23,163/s, 23.72 MB/s  69497/100000 transfers, 0 bad, 23,166/s, 23.72 MB/s  92668/100000 transfers, 0 bad, 23,167/s, 23.72 MB/s  Nucleo TIME: write none; read 100000 ideal 5865 ns, excess min/avg/max 7780/7883/8089 ns          
+Nucleo FIFO: write empty 0 (0), read full 100000 (268336)          
+100000/100000 transfers, 0 bad, 23,111/s, 23.67 MB/s  
+== u1 1024 write
+41227/100000 transfers, 0 bad, 41,227/s, 42.22 MB/s  82487/100000 transfers, 0 bad, 41,244/s, 42.23 MB/s  Nucleo TIME: write 100000 ideal 5787 ns, excess min/avg/max 2394/2430/3758 ns; read none          
+Nucleo FIFO: write empty 362 (362), read full 0 (0)          
+100000/100000 transfers, 0 bad, 41,085/s, 42.07 MB/s  
+== u1 4096 read
+6102/100000 transfers, 0 bad, 6,102/s, 24.99 MB/s  12205/100000 transfers, 0 bad, 6,102/s, 25.00 MB/s  18309/100000 transfers, 0 bad, 6,103/s, 25.00 MB/s  24412/100000 transfers, 0 bad, 6,103/s, 25.00 MB/s  30516/100000 transfers, 0 bad, 6,103/s, 25.00 MB/s  36620/100000 transfers, 0 bad, 6,103/s, 25.00 MB/s  42723/100000 transfers, 0 bad, 6,103/s, 25.00 MB/s  48827/100000 transfers, 0 bad, 6,103/s, 25.00 MB/s  54931/100000 transfers, 0 bad, 6,103/s, 25.00 MB/s  61034/100000 transfers, 0 bad, 6,103/s, 25.00 MB/s  67138/100000 transfers, 0 bad, 6,103/s, 25.00 MB/s  73241/100000 transfers, 0 bad, 6,103/s, 25.00 MB/s  79345/100000 transfers, 0 bad, 6,103/s, 25.00 MB/s  85449/100000 transfers, 0 bad, 6,104/s, 25.00 MB/s  91552/100000 transfers, 0 bad, 6,103/s, 25.00 MB/s  97656/100000 transfers, 0 bad, 6,104/s, 25.00 MB/s  Nucleo TIME: write none; read 100000 ideal 22932 ns, excess min/avg/max 29840/29981/31400 ns          
+Nucleo FIFO: write empty 0 (0), read full 100000 (689867)          
+100000/100000 transfers, 0 bad, 6,101/s, 24.99 MB/s  
+== u1 4096 write
+12476/100000 transfers, 0 bad, 12,476/s, 51.10 MB/s  24960/100000 transfers, 0 bad, 12,480/s, 51.12 MB/s  37444/100000 transfers, 0 bad, 12,481/s, 51.12 MB/s  49928/100000 transfers, 0 bad, 12,482/s, 51.13 MB/s  62412/100000 transfers, 0 bad, 12,482/s, 51.13 MB/s  74897/100000 transfers, 0 bad, 12,483/s, 51.13 MB/s  87381/100000 transfers, 0 bad, 12,483/s, 51.13 MB/s  99865/100000 transfers, 0 bad, 12,483/s, 51.13 MB/s  Nucleo TIME: write 100000 ideal 22854 ns, excess min/avg/max 7676/7709/9032 ns; read none          
+Nucleo FIFO: write empty 1146 (1146), read full 0 (0)          
+100000/100000 transfers, 0 bad, 12,472/s, 51.09 MB/s  
+== u2 64 read
+Nucleo TIME: write none; read 100000 ideal 532 ns, excess min/avg/max 570/590/1101 ns          
+Nucleo FIFO: write empty 0 (0), read full 0 (0)          
+100000/100000 transfers, 0 bad, 166,113/s, 10.63 MB/s  
+== u2 64 write
+Nucleo TIME: write 100000 ideal 454 ns, excess min/avg/max 585/640/1096 ns; read none          
+Nucleo FIFO: write empty 1 (1), read full 0 (0)          
+100000/100000 transfers, 0 bad, 135,318/s, 8.66 MB/s  
+== u2 256 read
+76467/100000 transfers, 0 bad, 76,467/s, 19.58 MB/s  Nucleo TIME: write none; read 100000 ideal 1600 ns, excess min/avg/max 583/687/1209 ns          
+Nucleo FIFO: write empty 0 (0), read full 0 (0)          
+100000/100000 transfers, 0 bad, 76,161/s, 19.50 MB/s  
+== u2 256 write
+87885/100000 transfers, 0 bad, 87,885/s, 22.50 MB/s  Nucleo TIME: write 100000 ideal 1521 ns, excess min/avg/max 596/661/1178 ns; read none          
+Nucleo FIFO: write empty 4 (4), read full 0 (0)          
+100000/100000 transfers, 0 bad, 87,489/s, 22.40 MB/s  
+== u2 1024 read
+24208/100000 transfers, 0 bad, 24,208/s, 24.79 MB/s  48424/100000 transfers, 0 bad, 24,212/s, 24.79 MB/s  72645/100000 transfers, 0 bad, 24,215/s, 24.80 MB/s  96866/100000 transfers, 0 bad, 24,216/s, 24.80 MB/s  Nucleo TIME: write none; read 100000 ideal 5865 ns, excess min/avg/max 641/752/1274 ns          
+Nucleo FIFO: write empty 0 (0), read full 0 (0)          
+100000/100000 transfers, 0 bad, 24,190/s, 24.77 MB/s  
+== u2 1024 write
+36296/100000 transfers, 0 bad, 36,296/s, 37.17 MB/s  72607/100000 transfers, 0 bad, 36,304/s, 37.17 MB/s  Nucleo TIME: write 100000 ideal 5787 ns, excess min/avg/max 696/772/1280 ns; read none          
+Nucleo FIFO: write empty 0 (0), read full 0 (0)          
+100000/100000 transfers, 0 bad, 36,245/s, 37.11 MB/s  
+== u2 4096 read
+6481/100000 transfers, 0 bad, 6,481/s, 26.55 MB/s  12964/100000 transfers, 0 bad, 6,482/s, 26.55 MB/s  19446/100000 transfers, 0 bad, 6,482/s, 26.55 MB/s  25928/100000 transfers, 0 bad, 6,482/s, 26.55 MB/s  32411/100000 transfers, 0 bad, 6,482/s, 26.55 MB/s  38893/100000 transfers, 0 bad, 6,482/s, 26.55 MB/s  45375/100000 transfers, 0 bad, 6,482/s, 26.55 MB/s  51857/100000 transfers, 0 bad, 6,482/s, 26.55 MB/s  58340/100000 transfers, 0 bad, 6,482/s, 26.55 MB/s  64822/100000 transfers, 0 bad, 6,482/s, 26.55 MB/s  71305/100000 transfers, 0 bad, 6,482/s, 26.55 MB/s  77788/100000 transfers, 0 bad, 6,482/s, 26.55 MB/s  84270/100000 transfers, 0 bad, 6,482/s, 26.55 MB/s  90753/100000 transfers, 0 bad, 6,482/s, 26.55 MB/s  97234/100000 transfers, 0 bad, 6,482/s, 26.55 MB/s  Nucleo TIME: write none; read 100000 ideal 22932 ns, excess min/avg/max 912/1020/1152 ns          
+Nucleo FIFO: write empty 0 (0), read full 0 (0)          
+100000/100000 transfers, 0 bad, 6,480/s, 26.54 MB/s  
+== u2 4096 write
+10850/100000 transfers, 0 bad, 10,850/s, 44.44 MB/s  21703/100000 transfers, 0 bad, 10,852/s, 44.45 MB/s  32555/100000 transfers, 0 bad, 10,852/s, 44.45 MB/s  43407/100000 transfers, 0 bad, 10,852/s, 44.45 MB/s  54259/100000 transfers, 0 bad, 10,852/s, 44.45 MB/s  65112/100000 transfers, 0 bad, 10,852/s, 44.45 MB/s  75964/100000 transfers, 0 bad, 10,852/s, 44.45 MB/s  86816/100000 transfers, 0 bad, 10,852/s, 44.45 MB/s  97669/100000 transfers, 0 bad, 10,852/s, 44.45 MB/s  Nucleo TIME: write 100000 ideal 22854 ns, excess min/avg/max 1034/1174/1336 ns; read none          
+Nucleo FIFO: write empty 3 (3), read full 0 (0)          
+100000/100000 transfers, 0 bad, 10,846/s, 44.43 MB/s  

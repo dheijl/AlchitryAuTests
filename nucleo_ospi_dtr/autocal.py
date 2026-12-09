@@ -2,9 +2,11 @@
 """Full automatic calibration: all loop_test.py steps in one run, then a verdict.
 
 For each CLK rate (--rates, lowest first), with 8 lines, DQS, k1 and the
-FIFO access of --access (default u2 = MDMA with b2,x32,a2: CLK runs
-continuously in both directions up to 90 MHz; u1 = 32-bit CPU access, as
-in the 2026-12-08 runs, stalls CLK on longer transfers):
+FIFO access of --access (default u3 = MDMA with b2,x32,a2, CPU quiet during
+the data phase: CLK runs continuously in both directions up to 90 MHz, also
+at 4096 bytes; u2 = the same MDMA, but the CPU polls SR all the time for the
+stall counters, which itself costs ~2 % stalls at 90 MHz; u1 = 32-bit CPU
+access, as in the 2026-12-08 runs, stalls CLK on longer transfers):
 
   1. PRBS read window (c<n>), starting from the fit y = 10500 / f - 54:
      the write calibration reads the Au's status, so reads must work.
@@ -49,6 +51,7 @@ Usage:
   ./autocal.py --rates 80 --taps j17,i0 # start from these Au taps
   ./autocal.py --rates 75,80 --harvest h_known.txt   # with known bad transfers
   ./autocal.py --rates 80 --access u1   # old CPU FIFO access, for comparison
+  ./autocal.py --rates 80 --access u2   # MDMA with SR polling (the 2026-12-09 run)
 
 Needs the same firmware and Au design as loop_test.py --wauto / --auto. The
 Au's taps are only changed by the calibration (and --taps); the Nucleo's
@@ -75,8 +78,9 @@ ERRORS_KEPT = 100                    # bad transfers kept (results.json, harvest
 ACCESS = {                           # --access -> Nucleo settings (set explicitly: they
     "u1": "u1",                      # persist on the Nucleo between runs)
     "u2": "u2,b2,x32,a2",
+    "u3": "u3,b2,x32,a2",
 }
-ACCESS_NOW = ACCESS["u2"]            # set by main from --access
+ACCESS_NOW = ACCESS["u3"]            # set by main from --access
 
 
 class Tee:
@@ -407,8 +411,9 @@ def main():
                          " may be given more than once")
     ap.add_argument("--taps", default="",
                     help="Au taps to start from, -i form (e.g. j17,i0); default: leave them")
-    ap.add_argument("--access", choices=sorted(ACCESS), default="u2",
-                    help="FIFO access: u2 = MDMA with " + ACCESS["u2"] + " (default, continuous CLK),"
+    ap.add_argument("--access", choices=sorted(ACCESS), default="u3",
+                    help="FIFO access: u3 = MDMA with " + ACCESS["u3"] + " (default, continuous CLK, CPU quiet),"
+                         " u2 = the same with SR polling (the 2026-12-09 run; ~2 %% stalls at 90 MHz),"
                          " u1 = 32-bit CPU access (the 2026-12-08 runs)")
     ap.add_argument("--outdir", help="directory for log, report and harvest files (default autocal_<date>_<time>)")
     ap.add_argument("--length", type=int, default=256, help="bytes per transfer (default 256)")
