@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Full automatic calibration: all loop_test.py steps in one run, then a verdict.
 
-For each CLK rate (--rates, lowest first), with 8 lines, DQS, k1 and a
-continuously running clock (u1):
+For each CLK rate (--rates, lowest first), with 8 lines, DQS, k1 and the
+FIFO access of --access (default u2 = MDMA with b2,x32,a2: CLK runs
+continuously in both directions up to 90 MHz; u1 = 32-bit CPU access, as
+in the 2026-12-08 runs, stalls CLK on longer transfers):
 
   1. PRBS read window (c<n>), starting from the fit y = 10500 / f - 54:
      the write calibration reads the Au's status, so reads must work.
@@ -46,6 +48,7 @@ Usage:
   ./autocal.py --rates 70,75,80,85      # highest rate that passes
   ./autocal.py --rates 80 --taps j17,i0 # start from these Au taps
   ./autocal.py --rates 75,80 --harvest h_known.txt   # with known bad transfers
+  ./autocal.py --rates 80 --access u1   # old CPU FIFO access, for comparison
 
 Needs the same firmware and Au design as loop_test.py --wauto / --auto. The
 Au's taps are only changed by the calibration (and --taps); the Nucleo's
@@ -69,6 +72,11 @@ VERIFY_SEED_BASE = 0x6A09E667        # verification seeds: not the harvest runs'
 PICK_CANDIDATES = 3                  # fallback: candidates checked with random data
 ERRORS_SHOWN = 5                     # report.md: bad transfers shown per run
 ERRORS_KEPT = 100                    # bad transfers kept (results.json, harvest files) per run
+ACCESS = {                           # --access -> Nucleo settings (set explicitly: they
+    "u1": "u1",                      # persist on the Nucleo between runs)
+    "u2": "u2,b2,x32,a2",
+}
+ACCESS_NOW = ACCESS["u2"]            # set by main from --access
 
 
 class Tee:
@@ -141,7 +149,12 @@ def rate_str(done, errs):
 
 
 def settings(f, y, taps):
-    return f"f{f},l8,q1,k1,y{y},u1" + (f",{taps}" if taps else "")
+    return f"f{f},l8,q1,k1,y{y},{ACCESS_NOW}" + (f",{taps}" if taps else "")
+
+
+def taps_of(init):
+    """The Au tap items (j<n>, i<n>[:<mask>]) of an -i string."""
+    return ",".join(x for x in init.split(",") if x[:1] in ("i", "j"))
 
 
 def calibrate_rate(nuc, f, a, out, taps):
@@ -272,8 +285,8 @@ class Errors:
         if e["mode"] == "loop":
             name, line = f"h{self.f}.txt", f"loop {e['seed']} {self.a.length} {e['idx']} {e['kind']} {y}"
         else:
-            taps = init.split(",u1,", 1)[1] if ",u1," in init else ""
-            name, line = f"w{self.f}.txt", f"prbs {e['seed']} {self.a.length} {e['idx']} WRITE {taps}"
+            name, line = (f"w{self.f}.txt",
+                          f"prbs {e['seed']} {self.a.length} {e['idx']} WRITE {taps_of(init)}")
         with open(os.path.join(self.out, name), "a") as fh:
             fh.write(f"{line}  # {run}\n")
 
@@ -332,7 +345,8 @@ def pick_y(nuc, f, a, res, cands, taps, errors):
 
 def report(results, best, out, a):
     lines = ["# Automatic calibration", "",
-             f"{time.strftime('%Y-%m-%d %H:%M')}, rates {a.rates}, {a.length} bytes per transfer"
+             f"{time.strftime('%Y-%m-%d %H:%M')}, rates {a.rates}, {a.length} bytes per transfer,"
+             f" access {a.access} ({ACCESS[a.access]})"
              + (f", {len(a.known)} known bad transfers from {', '.join(a.harvest)}" if a.known else ""),
              ""]
     if best:
@@ -393,6 +407,9 @@ def main():
                          " may be given more than once")
     ap.add_argument("--taps", default="",
                     help="Au taps to start from, -i form (e.g. j17,i0); default: leave them")
+    ap.add_argument("--access", choices=sorted(ACCESS), default="u2",
+                    help="FIFO access: u2 = MDMA with " + ACCESS["u2"] + " (default, continuous CLK),"
+                         " u1 = 32-bit CPU access (the 2026-12-08 runs)")
     ap.add_argument("--outdir", help="directory for log, report and harvest files (default autocal_<date>_<time>)")
     ap.add_argument("--length", type=int, default=256, help="bytes per transfer (default 256)")
     ap.add_argument("--read-cal", type=int, default=5000, help="PRBS reads per y (default 5000)")
@@ -410,6 +427,8 @@ def main():
     ap.add_argument("--verify-write", type=int, default=5000000, help="verification PRBS writes (default 5000000)")
     ap.add_argument("--margin-xfers", type=int, default=1000000, help="transfers per margin run, 0 = none (default 1000000)")
     a = ap.parse_args()
+    global ACCESS_NOW
+    ACCESS_NOW = ACCESS[a.access]
 
     try:
         rates = sorted({int(x) for x in a.rates.split(",") if x.strip()})
@@ -444,7 +463,8 @@ def main():
 
 def run(a, rates, out):
     """Everything after the options: basics, the rates, the report."""
-    print(f"autocal {time.strftime('%Y-%m-%d %H:%M:%S')}: rates {rates}, output in {out}/")
+    print(f"autocal {time.strftime('%Y-%m-%d %H:%M:%S')}: rates {rates}, access {ACCESS_NOW},"
+          f" output in {out}/")
     if a.known:
         print(f"known bad transfers: {len(a.known)} from {', '.join(a.harvest)}, replayed by --auto")
 
@@ -453,7 +473,7 @@ def run(a, rates, out):
     nuc = Nucleo(port, a.length)
 
     print("\n######## basics: 1000 loop transfers at 10 MHz")
-    nuc.setup("f10,l8,q1,k1,y64,u1" + (f",{a.taps}" if a.taps else ""))
+    nuc.setup(settings(10, 64, a.taps))
     d, e, _ = nuc.run("loop", 1000, 1, 10)
     if e or d != 1000:
         sys.exit(f"10 MHz not clean ({rate_str(d, e)}): check wiring, bitstreams and bring-up first")

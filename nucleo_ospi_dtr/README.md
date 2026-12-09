@@ -917,7 +917,7 @@ length, fixed overhead doesn't, so the stall time is the excess of
 - Details, and how MDMA got there (bursts, chained tail step, timing
   method): Nucleo_OSPI_DTR README, "u2: MDMA".
 - Not done yet: recalibrating and the long runs with `u2`
-  (`autocal.py` still uses `u1`).
+  (`autocal.py` uses `u2` since 2026-12-09, `--access`).
 
 #### MDMA reads with 32-byte requests (2026-12-09)
 
@@ -952,8 +952,8 @@ test (`u3`, 100,000 loop transfers each, read excess 254 minus 62 bytes):
   excess ~300-320 ns flat over 75-90 MHz, 0 bad (Nucleo_OSPI_DTR README,
   "Write tail"). **So with `u2` both directions run with a continuous
   clock up to 90 MHz, also for 258-byte writes.**
-- Still to do: recalibrating / long runs with `u2` (`autocal.py` still
-  uses `u1`).
+- Still to do: recalibrating / long runs with `u2` (`autocal.py` has
+  `--access u2`, the default, since 2026-12-09).
 
 ### Write calibration (2026-12-07)
 
@@ -1575,6 +1575,15 @@ and final `-i` line), `results.json`, and per rate the harvest files
 rate. All counts are options (`--help`); `--taps` sets the Au's taps to
 start from.
 
+`--access` picks the FIFO access for every step: `u2` (default since
+2026-12-09) = MDMA with `b2,x32,a2`, set explicitly because the Nucleo
+keeps its settings between runs, so the clock runs continuously in both
+directions up to 90 MHz; `u1` = 32-bit CPU access as in the 2026-12-08
+runs below (CLK stalls on longer transfers, see "Correction: `u1` stalls
+CLK too"). The calibration commands (`c`, `cw`, `ch`, `cwh`) use the same
+access as the loop runs; data phases under 32 bytes (status reads) are
+CPU accesses either way.
+
 Every bad transfer in the random runs (candidate picks, verification,
 margins; the first 100 per run) is listed in `report.md` and
 `results.json` with the ERR line and a command that replays it, e.g.
@@ -1707,6 +1716,49 @@ fails on one line is a wire, not timing. After re-seating IO2:
   `h_auto.txt`) belong to the old wiring; only `h_known.txt` and this run's
   `h<f>.txt` are worth replaying now.
 
+#### Third run: MDMA (`u2`), continuous clock (2026-12-09)
+
+Same wiring as the second run. The first two runs used `u1`, which stalls
+CLK (reads a lot, writes a little; see "Correction: `u1` stalls CLK too").
+`autocal.py` now has `--access` (default `u2` = `u2,b2,x32,a2`), so this
+run calibrated and verified with the clock running continuously in both
+directions. `./autocal.py --rates 75,80,90 --harvest h_known.txt
+--keep-going`, `autocal_20261209_182555/`, 78 minutes:
+
+| CLK    | reads: PRBS / clean in all harvested / set | write taps (`--wauto`)                               | verification (loop / writes) | margins (1M each)       |
+| ------ | ------------------------------------------- | ---------------------------------------------------- | ---------------------------- | ----------------------- |
+| 75 MHz | `y25..y100` / `y43..y95` / `y69`            | `j17,i0:1,i4:2,i17:4,i5:8,i10:10,i8:20,i19:40,i7:80` | 0 / 20M, 0 / 5M: **pass**    | `y67 y71 j15 j19` clean |
+| 80 MHz | `y35..y92` / `y41..y83` / `y62`             | `j16,i0:1,i4:a,i17:4,i10:10,i7:a0,i21:40`            | 0 / 20M, 0 / 5M: **pass**    | `y60 y64 j14 j18` clean |
+| 90 MHz | `y47..y70` / `y59..y61` / `y60`             | `j15,i0:1,i4:2,i17:4,i3:8,i10:10,i8:20,i22:40,i7:80` | 0 / 20M, 0 / 5M: **pass**    | `y58 y62 j13` clean; `j17` 1.7e-5 (IO0) |
+
+Compared with the second run (`u1`):
+
+- **Reads at 90 MHz lost most of their window**: clean for all harvested
+  transfers `y59..y61` (3 values) instead of `y59..y68` (10), PRBS window
+  `y47..y70` instead of `y40..y75`. So the stalled clock of `u1` did help
+  the reads at 90 MHz. Random data still has some room: `y58` and `y62`
+  were clean in 1,000,000 loop transfers each. `y` moved by 7 after the
+  first write pass (PRBS middle `y54` -> `y61`, harvested clean only
+  `y61..y62`), so `autocal.py` did the write taps a second time; with
+  those taps the harvested window became `y59..y61`.
+- **75 and 80 MHz reads hardly changed**: 53 and 43 clean `y` values (60
+  and 44 with `u1`). At 80 MHz the window moved about 4 steps down, so `y`
+  is now `y62` instead of `y66`.
+- **Writes hardly changed**: the per-line windows are within about a tap
+  of the second run's, as expected since `u1` writes stalled much less
+  than its reads. IO0 is still the narrowest line: 22 / 14 / 3 taps at
+  75 / 80 / 90 MHz (20 / 12 / 2 with `u1`). All 17 `j17` errors at 90 MHz
+  are IO0, a 0 read as 1 at odd bytes, as before; `j13` is now clean
+  (1e-6 with `u1`).
+- FIFO counters: `read full` 0 throughout; `write empty` 4-7 per million
+  data phases (the occasional interrupt seen before), without errors.
+- So the conclusion stands, now measured with a continuous clock: **80
+  MHz has real margin on both sides, 90 MHz passes with about 3 steps for
+  reads and 3 taps for IO0 writes.** A GND wire twisted with IO0 is still
+  the next step for 90 MHz.
+- This run's `h<f>.txt` / `w<f>.txt` are the harvest files to replay on
+  this wiring from now on (with `h_known.txt`).
+
 ### Checking a change without recalibrating
 
 After a significant change to the Au design (for example the f_8 opcode
@@ -1742,8 +1794,10 @@ unchanged. Run the steps in order and stop at the first that fails
 
 ### Calibrating from scratch
 
-For new wiring, another board or another CLK rate (8 lines, DQS, `u1`;
-not yet redone with MDMA `u2`, see "Correction: `u1` stalls CLK too"). Everything runs from this directory with `loop_test.py`; give the
+For new wiring, another board or another CLK rate (8 lines, DQS). The
+commands below use `u1` as they were run on 2026-12-08; use
+`u2,b2,x32,a2` instead for a continuously running clock (see "Correction:
+`u1` stalls CLK too"), as `autocal.py` does by default since 2026-12-09. Everything runs from this directory with `loop_test.py`; give the
 command lines one at a time and look at each result before going on.
 
 1. **Flash both sides**: the Au with this design (loop, PRBS, status and
@@ -1790,10 +1844,22 @@ again at step 3; after changing only `j` or `i` by hand, repeat step 5.
 
 ### Recommended settings per CLK rate
 
-With IO1 and IO4 twisted with GND (2026-12-08, see "Second run: IO1 and
-IO4 twisted with GND"), `autocal.py` found, with `u1` (not a fully
-continuous clock: reads stall a lot, writes a little; see "Correction:
-`u1` stalls CLK too"):
+With MDMA (`u2`, continuous clock in both directions) and IO1 and IO4
+twisted with GND, `autocal.py` found (2026-12-09, see "Third run: MDMA
+(`u2`), continuous clock"); 20,000,000 loop transfers and 5,000,000 PRBS
+writes clean at each rate:
+
+- **80 MHz: `-i f80,l8,q1,k1,y62,u2,b2,x32,a2,j16,i0:1,i4:a,i17:4,i10:10,i7:a0,i21:40`**,
+  43 clean `y` values (`y41..y83`), `y` ±2 and `j` ±2 clean. The rate
+  to use.
+- **75 MHz: `-i f75,l8,q1,k1,y69,u2,b2,x32,a2,j17,i0:1,i4:2,i17:4,i5:8,i10:10,i8:20,i19:40,i7:80`**,
+  53 clean `y` values (`y43..y95`), margins clean.
+- **90 MHz: `-i f90,l8,q1,k1,y60,u2,b2,x32,a2,j15,i0:1,i4:2,i17:4,i3:8,i10:10,i8:20,i22:40,i7:80`**
+  (180 MB/s on the bus), 3 clean `y` values (`y59..y61`), IO0 write window
+  3 taps (`j17` 1.7e-5). Works, without margin.
+
+Before that, with `u1` (2026-12-08, "Second run: IO1 and IO4 twisted with
+GND"; not a continuous clock: reads stall a lot, writes a little):
 
 - **80 MHz: `-i f80,l8,q1,k1,y66,u1,j17,i0:1,i5:2,i18:4,i6:8,i11:10,i8:a0,i21:40`**,
   44 clean `y` values (`y45..y88`), 20,000,000 loop transfers and
