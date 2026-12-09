@@ -398,6 +398,11 @@ def run_transfers(mcu, count, max_errors, nbytes, width, on_err=None, quiet=Fals
             elif line.startswith(("GOT:", "WANT:", "AGAIN:", "SEED:")):
                 if not quiet:
                     print("   " + line)
+            elif line.startswith("FIFO:"):
+                # u1 stall indicators: data phases (events) with the FIFO
+                # seen empty on a write / full on a read
+                if not quiet:
+                    print("\rNucleo " + line + " " * 10)
             elif line.startswith("END "):
                 end_line = line
             else:
