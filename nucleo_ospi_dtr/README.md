@@ -206,7 +206,8 @@ Only `src/ospi_peripheral.sv` differs from `../nucleo_ospi` in substance;
 `serial_test.py -i` takes the Nucleo_OSPI_DTR settings: `f<MHz>`, `l<n>`,
 `q<n>` (DQS), `y<n>` and `k<n>` (delay block unit and tap), `d<n>`,
 `w<n>` (warmup read length, see below), `e<n>` (write data), `u<n>` (`u1`: 32-bit
-FIFO access, CLK runs continuously), `i<n>` (the Au's input delay tap
+FIFO access by the CPU, fewer CLK stalls than `u0` but not none; `u2`/`u3`:
+MDMA, see "Correction: `u1` stalls CLK too"), `b<n>` (MDMA bursts), `i<n>` (the Au's input delay tap
 on all data lines, 0..31) and `j<n>` (its CLK input delay tap, 0..31); the positional form is `f,l` (`-i 50,8`). There is no `s<n>`: DTR needs the
 sample shift off.
 
@@ -298,10 +299,12 @@ from the PC through the Au's serial port.
 - `--mode loopprbs`: the loopback test (loop write + loop read, no address
   phase) with the bytes the PRBS tests use for each transfer; tells a data
   pattern problem from one of the PRBS framing.
-- Add `u1` to `-i` to keep CLK running continuously (32-bit FIFO accesses
-  in the Nucleo); without it (`u0`) the HAL's byte-by-byte access stalls
-  CLK between data cycles and the test doesn't run at bus speed (see "PRBS
-  tests and a continuously running clock").
+- Add `u1` to `-i` for 32-bit FIFO accesses in the Nucleo; without it
+  (`u0`) the HAL's byte-by-byte access stalls CLK between data cycles and
+  the test doesn't run at bus speed (see "PRBS tests and a continuously
+  running clock"). `u1` still stalls CLK, mostly in reads; `u2` (MDMA,
+  with the default `b2`) is the closest to a continuous clock: see
+  "Correction: `u1` stalls CLK too".
 
 The testbench first checks the input delay opcode (power-up taps in the
 status, PRBS writes at taps 0, 12, 24 and 5, per-line masks, no serial
@@ -779,6 +782,11 @@ between data cycles, which hides the write limit.
 
 ### PRBS tests and a continuously running clock (2026-12-07)
 
+> **Correction 2026-12-09:** `u1` turned out not to keep CLK running either
+> (reads stall heavily at every rate, writes a little); the results below
+> are with `u1`, a much faster but still paused clock. See "Correction:
+> `u1` stalls CLK too" at the end of this section.
+
 The PRBS opcodes (see "PRBS" above) test one direction at a time, which
 the loopback test can't. They found two things.
 
@@ -806,7 +814,8 @@ FIFO). How it was found:
   into the FIFO; those go out back to back, then CLK starts stalling. A
   loop write has only the 8-cycle instruction, so it stalls from the
   first data cycle.
-- Nucleo `u1` (32-bit FIFO accesses, CLK runs continuously): the plain
+- Nucleo `u1` (32-bit FIFO accesses, far fewer CLK stalls; not none, see
+  the correction): the plain
   loopback test at 80 MHz `y80` failed 101 of 384 transfers, errors
   anywhere in the 256 bytes, with the same signature.
 
@@ -819,11 +828,11 @@ Results with `u1` (setup C, `l8 q1 k1`, 256 bytes):
 | 60 MHz | -                   | `y30..y128+`                | 100,000 clean              |
 | 50 MHz | -                   | `y20..y128+`                | 100,000 clean              |
 
-- **Reads hold at 80 MHz with CLK running continuously.** With 10,000
+- **Reads hold at 80 MHz with CLK running continuously** (correction 2026-12-09: `u1` does not keep CLK running, see "Correction: `u1` stalls CLK too"). With 10,000
   reads per `y` the calibration picks `y77` (by hand: `y80`); its clean run
   is still a little wider than the long-run window (`y72..y88`), so use
   20,000 or more for a final setting.
-- **Writes with a continuously running clock are limited to 60 MHz** with
+- **Writes with a continuously running clock are limited to 60 MHz** (correction 2026-12-09: `u1` does not keep CLK running, see "Correction: `u1` stalls CLK too") with
   this Au design. The errors are single bits, almost always 0 read as 1,
   mostly IO0/IO1, anywhere in the transfer. Reads have `y` (centred by
   calibration); write sampling in the Au was a fixed IDELAY (`IN_DELAY` = 5
@@ -855,15 +864,57 @@ transfers at the recommended settings:
 - **80 MHz: CLK runs continuously in both directions**; the ~0.1 % are
   interrupts delaying the loop now and then. So all `u1` results at 80 MHz
   (calibration, 20M loop, 5M writes) were with a continuous clock.
+  **Wrong:** these counters sample too rarely and miss the stalls; timing
+  the data phases showed `u1` stalls at every rate, see the next section.
 - **90 MHz: writes continuous, reads not.** A `DR` read blocks until the
   value is back, and 5 blocking reads per 16 bytes take longer than the
   bus's 89 ns; CLK pauses briefly in about half the read data phases. The
   90 MHz read and loop results may be a little optimistic (pauses let the
   lines settle); a continuous clock on reads at 90 MHz needs MDMA.
+  (Correction: writes weren't continuous at 90 MHz either, and MDMA
+  doesn't give continuous reads above 75 MHz; see the next section.)
 - `quicktest.sh` (the four steps of "Checking a change without
   recalibrating") ran clean with the threshold-16 firmware at 10/75/80/90
   MHz; the transfer rate is ~64,000/s at all three high rates (per-transfer
   overhead, not the bus).
+
+#### Correction: `u1` stalls CLK too (2026-12-09)
+
+The Nucleo got MDMA data phases (`u2`, `u3` = the same without CPU polling
+during the transfer, `b<n>` = MDMA bursts, default `b2`) and a `TIME:`
+line in `r<n>`: every data phase of 32+ bytes timed with the CPU's cycle
+counter, as the excess over the ideal bus time. Stalls grow with the
+length, fixed overhead doesn't, so the stall time is the excess of
+254-byte transfers minus that of 62-byte transfers (writes 256/64 bytes).
+100,000 loop transfers each, the recommended settings per rate:
+
+| stall per extra 192 bytes | 75 MHz   | 80 MHz   | 90 MHz   |
+| ------------------------- | -------- | -------- | -------- |
+| `u1` write                | +117 ns  | +196 ns  | +329 ns  |
+| `u1` read                 | +1098 ns | +1146 ns | +1282 ns |
+| `u3 b2` (MDMA) write      | -5       | -22      | -5       |
+| `u3 b2` (MDMA) read       | 0        | +153     | +169     |
+
+- **`u1` reads stall heavily at every rate**: the CPU empties the FIFO at
+  only ~80 MB/s, half the bus rate. `u1` writes stall a little, more at
+  higher rates.
+- The FIFO counters above missed nearly all of it (`read full` 1.8 % at
+  75 MHz while CLK stopped for a large part of every read): most likely
+  the OCTOSPI stops CLK before the FIFO level reaches 32.
+- **So every `u1` result in this README (2026-12-07 on) had long pauses in
+  the reads and short ones in the writes**, not a continuous clock. They
+  are still valid results, for that (much faster than `u0`) clock; the
+  "continuous clock" conclusions drawn from them aren't.
+- **With MDMA (`u2`/`u3`, `b2`): writes continuous up to 90 MHz, reads up
+  to 75 MHz**; reads at 80-90 MHz pause about one CLK cycle per 16 bytes
+  (the MDMA's latency per FIFO request). The end of a 258-byte write
+  still stalls in ~30 % of the writes at 90 MHz.
+- `u1` has the higher transfer rate (~61,700/s against ~54,000/s): its
+  setup per data phase is cheaper; the rate says nothing about stalls.
+- Details, and how MDMA got there (bursts, chained tail step, timing
+  method): Nucleo_OSPI_DTR README, "u2: MDMA".
+- Not done yet: recalibrating and the long runs with `u2`
+  (`autocal.py` still uses `u1`).
 
 ### Write calibration (2026-12-07)
 
@@ -944,7 +995,7 @@ IO0 arrives later than the other lines: its window ends a few steps before
 the common one, so it needs its own, later sample point. `j` moves all
 lines later, `i<n>:fe` gives IO1..IO7 the same taps back, so only IO0
 moves. With IO0 6 steps later, **80 MHz writes with a continuously running
-CLK are clean** (< 3e-6 per transfer, 95%), where without the CLK IDELAY
+CLK are clean** (correction 2026-12-09: `u1` does not keep CLK running, see "Correction: `u1` stalls CLK too") (< 3e-6 per transfer, 95%), where without the CLK IDELAY
 about 1 in 4 failed. `cw<n>` swept all lines together then; it now
 counts errors per line and sets the per-line taps itself (see
 `--wcalibrate` under "Scripts").
@@ -954,8 +1005,9 @@ Reads with these taps (`--calibrate 10000`): clean `y65..y86`, set `y75`
 1,000,000 PRBS reads clean. Both directions, loop mode (write, read back,
 compare): **`-i f80,l8,q1,k1,y75,u1,i0,j15,i6:fe`, 1,000,000 x 256 bytes
 each way, 0 bad**. So with the write sampling calibrated (CLK IDELAY, IO0
-deskewed), 80 MHz octal DTR holds in both directions with CLK running
-continuously.
+deskewed), 80 MHz octal DTR holds in both directions with `u1` (meant as
+a continuously running CLK; it isn't, see "Correction: `u1` stalls CLK
+too").
 
 IO0's window at 80 MHz (`--mode write`, IO1..IO7 at s-9, IO0 moved with
 `j<9+d>,i<d>:fe`):
@@ -1167,7 +1219,7 @@ Late side, random data, after the preamble fix (2,000,000 each, or until
 - **`-i f80,l8,q1,k1,y81,u1,i0,j17,i2:fe,i4:30`: 20,000,000 loop
   transfers, 0 bad** (5.12 GB each way, seed 1, which contains all the
   transfers that failed above). This is the 80 MHz setting with a
-  continuously running clock.
+  continuously running clock (correction 2026-12-09: `u1` does not keep CLK running, see "Correction: `u1` stalls CLK too").
 - The PRBS read calibration (`--calibrate 10000`: `y65..y88`, set
   `y76`/`y77`) misses both edges. Random data hits the bad patterns
   only about once in a million transfers, so 10,000 reads per `y` never
@@ -1292,7 +1344,7 @@ transfers (2000 reads of each transfer per `y` unless noted):
   each.
 - **All 335 transfers together** (the Nucleo holds up to 512) leave
   `y78..y82` clean, so the real read window at 80 MHz with a continuous
-  clock is about 5 `y` wide, not the 31 values PRBS reads suggest. Its
+  clock (correction 2026-12-09: `u1` does not keep CLK running, see "Correction: `u1` stalls CLK too") is about 5 `y` wide, not the 31 values PRBS reads suggest. Its
   middle is `y80`. `y83` passed 20,000,000 random transfers, yet 2 of the
   harvested transfers fail there: random data alone can't place the edges.
 
@@ -1651,8 +1703,8 @@ unchanged. Run the steps in order and stop at the first that fails
 
 ### Calibrating from scratch
 
-For new wiring, another board or another CLK rate (8 lines, DQS, continuous
-clock). Everything runs from this directory with `loop_test.py`; give the
+For new wiring, another board or another CLK rate (8 lines, DQS, `u1`;
+not yet redone with MDMA `u2`, see "Correction: `u1` stalls CLK too"). Everything runs from this directory with `loop_test.py`; give the
 command lines one at a time and look at each result before going on.
 
 1. **Flash both sides**: the Au with this design (loop, PRBS, status and
@@ -1700,8 +1752,9 @@ again at step 3; after changing only `j` or `i` by hand, repeat step 5.
 ### Recommended settings per CLK rate
 
 With IO1 and IO4 twisted with GND (2026-12-08, see "Second run: IO1 and
-IO4 twisted with GND"), `autocal.py` found, with a continuously running
-clock (`u1`):
+IO4 twisted with GND"), `autocal.py` found, with `u1` (not a fully
+continuous clock: reads stall a lot, writes a little; see "Correction:
+`u1` stalls CLK too"):
 
 - **80 MHz: `-i f80,l8,q1,k1,y66,u1,j17,i0:1,i5:2,i18:4,i6:8,i11:10,i8:a0,i21:40`**,
   44 clean `y` values (`y45..y88`), 20,000,000 loop transfers and
@@ -1719,7 +1772,7 @@ than a lucky calibration.
 The rest of this section is from before that change (IO1 and IO4 not
 twisted).
 
-With a continuously running clock (`u1`) the 80 MHz setting was
+With `u1` (meant as a continuously running clock, see the correction) the 80 MHz setting was
 **`-i f80,l8,q1,k1,y80,u1,j18,i0:1,i2:2,i18:4,i5:8,i9:10,i8:20,i23:40,i7:80`**
 (2026-12-08): the write taps from `--wauto` (every line in the middle of
 its harvested write window, see "First run at 80 MHz"), and `y80`, which
@@ -1761,7 +1814,7 @@ override earlier ones):
 | `q1`    | Nucleo | reads are sampled on the Au's DQS strobe, not on the H7's own clock                                                                       |
 | `k1`    | Nucleo | delay block tap (phase) 1; the delay is about `k` x the unit delay                                                                        |
 | `y80`   | Nucleo | delay block unit delay 79 on DQS: where the H7 samples each read transfer. Reads only; found by calibration                               |
-| `u1`    | Nucleo | 32-bit FIFO accesses, so CLK runs continuously (`u0`: the HAL's byte accesses, CLK stalls between data cycles, which is easier on timing) |
+| `u1`    | Nucleo | 32-bit FIFO accesses by the CPU: far fewer CLK stalls than `u0` (the HAL's byte accesses), but reads still stall a lot; `u2` = MDMA |
 | `i0`    | Au     | input delay (IDELAY, 78 ps per tap) of all IO lines to tap 0                                                                              |
 | `j17`   | Au     | CLK input delay 17 taps (~1.3 ns): the Au samples writes later, and its read data and DQS go out later                                    |
 | `i2:fe` | Au     | IO1..IO7 (hex mask `fe`) to tap 2; IO0 stays at 0                                                                                         |
@@ -1793,9 +1846,9 @@ h_known.txt --cal-only -i f80,l8,q1,k1,y80,u1`. The write calibration
   then `--auto`'s line also has the new taps).
 
 These were all found with the HAL's byte-by-byte FIFO access (`u0`), so
-CLK stalled between data cycles (see the previous section). With a
-continuously running clock reads still pass at 80 MHz, but writes only up
-to 60 MHz.
+CLK stalled between data cycles (see the previous section). With `u1`
+reads still pass at 80 MHz, but writes only up to 60 MHz (`u1` is not a
+fully continuous clock either, see "Correction: `u1` stalls CLK too").
 
 | CLK     | MB/s | settings (`l8 q1`, `w196`) | likely window                                          | data                                              | setup       | basis                                                                                                       |
 | ------- | ---- | -------------------------- | ------------------------------------------------------ | ------------------------------------------------- | ----------- | ----------------------------------------------------------------------------------------------------------- |
@@ -1830,9 +1883,13 @@ Findings from one board at one temperature, on jumper wires, with an FPGA
 as the OSPI device (results under "Bring-up" above). In short: octal DTR works, with any
 data, up to 80 MHz with DQS on this wiring, after adding one GND wire
 twisted with IO3 (75 MHz without it), **but only while the HAL's byte-by-byte
-FIFO access makes CLK stall between data cycles**. With CLK running
-continuously (`u1`, 2026-12-07) reads still pass at 80 MHz, writes only up
-to 60 MHz (see "PRBS tests and a continuously running clock"). 90 MHz may
+FIFO access makes CLK stall between data cycles**. With `u1` (2026-12-07,
+32-bit FIFO access; meant as a continuous clock, but reads still stall a
+lot and writes a little, see "Correction: `u1` stalls CLK too") reads
+still pass at 80 MHz, writes only up to 60 MHz (see "PRBS tests and a
+continuously running clock"). With MDMA (`u2`, 2026-12-09) writes run
+continuously up to 90 MHz and reads up to 75 MHz; the error rates there
+are not measured yet. 90 MHz may
 or may not work depending on the wiring (1.8e-4 errors per transfer here,
 stalled clock). 100-110 MHz passes long runs with friendly data and fails
 with random data.
@@ -1882,8 +1939,9 @@ setting the delay block by hand, without its calibration.
 
 **5. Writes looked like the easy direction, but weren't.** All the write
 results in this point were with CLK stalling between data cycles (HAL
-byte-by-byte FIFO access). With CLK running continuously, writes fail from
-70 MHz (60 MHz clean): see "PRBS tests and a continuously running clock".
+byte-by-byte FIFO access). With `u1` (far fewer stalls, not none), writes
+fail from 70 MHz (60 MHz clean): see "PRBS tests and a continuously
+running clock".
 A test whose software is slower than the bus doesn't measure the bus.
 With DHQC the H7 shifts its outputs by
 a quarter cycle, so the data arrives centred on the clock edges. With
@@ -1908,18 +1966,21 @@ than a memory chip's, so an FPGA peripheral needs DQS even more.
 Bottom line: on jumper wires with an extra GND wire twisted with IO3, octal
 DTR with DQS is reliable for any data at 80 MHz (`k1 y80`, window about
 `y72..y88`, 48.6 million random 256-byte loop transfers in 46 minutes, plus 2 x 1,000,000, without an
-error), **with the HAL's stalling FIFO access**. With CLK running
-continuously, reads still hold at 80 MHz but writes only up to 60 MHz, with
-the Au's fixed input delay. With the write sampling calibrated (data and
-CLK IDELAYs, IO0 6 taps later than the other lines; "Write calibration"
-above), 80 MHz is clean in both directions with CLK running continuously
-too (1,000,000 loop transfers).
+error), **with the HAL's stalling FIFO access**. With `u1` (32-bit FIFO
+access, far fewer stalls), reads still hold at 80 MHz but writes only up
+to 60 MHz, with the Au's fixed input delay. With the write sampling
+calibrated (data and CLK IDELAYs, IO0 6 taps later than the other lines;
+"Write calibration" above), 80 MHz is clean in both directions with `u1`
+too (1,000,000 loop transfers). `u1` turned out not to be a continuous
+clock (reads stall a lot, writes a little; "Correction: `u1` stalls CLK
+too"); with MDMA (`u2`) only writes up to 90 MHz and reads up to 75 MHz
+run continuously, and the error rates with it are not measured yet.
 With the stalled clock, 80 MHz is the realistic limit of this setup. 90 MHz (`k1 y64`) may or may
 not work depending on the wiring: it passed 2 x 10000 random lines, but
 the loop test found 1.8e-4 errors per transfer.
 
 Update 2026-12-08: with IO1 and IO4 each twisted with a GND wire as well,
-and continuous CLK (`u1`) with calibrated write taps, `autocal.py` found
+and `u1` (not fully continuous, see the correction) with calibrated write taps, `autocal.py` found
 **80 MHz clean with margin** (44 clean `y` values, 20,000,000 loop
 transfers and 5,000,000 writes clean, `y` ±2 and `j` ±2 clean), and
 **90 MHz clean in verification but without write margin** (IO0's write

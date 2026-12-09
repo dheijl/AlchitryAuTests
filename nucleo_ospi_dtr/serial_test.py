@@ -164,7 +164,8 @@ NUCLEO_SETTINGS = {
     "k": ("delay block tap", range(1, 13)),
     "w": ("warmup bytes", range(0, 197, 2)),
     "e": ("write data (0 = fox text, 1 = echo of the read)", range(2)),
-    "u": ("FIFO access (0 = HAL bytes, 1 = 32-bit)", range(2)),
+    "u": ("FIFO access (0 = HAL bytes, 1 = 32-bit, 2 = MDMA, 3 = MDMA quiet wait)", range(4)),
+    "b": ("MDMA bursts (0 = single, 1 = SRAM side, 2 = SRAM and DR)", range(3)),
     "i": ("Au input delay tap (all lines, or i<n>:<hex mask>)", range(32)),
     "j": ("Au CLK input delay tap", range(32)),
 }
@@ -192,7 +193,7 @@ def parse_init(spec):
                 raise ValueError(f"'{x}': line mask must be hex 1..ff")
             mask = f":{m:x}"
         if key not in NUCLEO_SETTINGS or not val.isdigit():
-            raise ValueError(f"'{x}': expected f<MHz>, l<n>, q<n>, d<n>, y<n>, k<n>, w<n>, e<n>, u<n>, i<n> or j<n>")
+            raise ValueError(f"'{x}': expected f<MHz>, l<n>, q<n>, d<n>, y<n>, k<n>, w<n>, e<n>, u<n>, b<n>, i<n> or j<n>")
         what, allowed = NUCLEO_SETTINGS[key]
         if int(val) not in allowed:
             raise ValueError(f"'{x}': {what} must be one of {list(allowed)}"
