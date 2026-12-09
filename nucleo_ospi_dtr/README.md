@@ -65,7 +65,7 @@ the SDR firmware gets no answer from this design instead of garbage:
 | -------------------- | ------ | ------- | ------- | ------------ | ------------------------------- |
 | read (Au -> Nucleo)  | `0x0D` | `0x6D`  | `0x8D`  | 8            | the line, then 0xFF             |
 | write (Nucleo -> Au) | `0x0E` | `0x3E`  | `0x8E`  | 0            | up to 256 bytes kept, + padding |
-| loop read            | `0x1D` | `0x7D`  | `0x9D`  | 8            | what the last write stored      |
+| loop read            | `0x1D` | `0x7D`  | `0x9D`  | 8            | what the last write stored (4 KB) |
 | loop write           | `0x1E` | `0x4E`  | `0x9E`  | 0            | as write, but no echo, no DRQ   |
 | PRBS write (+ seed)  | `0xA1` | `0xA4`  | `0xA8`  | 0            | checked by the Au, also stored  |
 | PRBS read (+ seed)   | `0xB1` | `0xB4`  | `0xB8`  | 8            | PRBS from the seed, any length  |
@@ -166,7 +166,20 @@ Only `src/ospi_peripheral.sv` differs from `../nucleo_ospi` in substance;
     previous read's last two bytes, which made byte 0 depend on the
     previous transfer).
 - **Buffers.** Two 128 x 8 distributed RAMs per direction (even and odd
-  bytes), so an 8-line cycle reads or writes two bytes at once.
+  bytes), so an 8-line cycle reads or writes two bytes at once: transmit
+  (what a read returns) and receive (the first 256 bytes of a write, for
+  the serial echo). Loop reads come from the **loop buffer** (since
+  2026-12-09, before that from the receive buffer, 256 bytes): two 2048 x 8
+  block RAMs (even / odd, 2 RAMB18), 4096 bytes, written by every write,
+  both ports on the falling edge. Block RAM needs two changes against the
+  distributed RAM: writes go through a register first (the bytes completed
+  at f_(n+1) reach the RAM at the next falling edge, so the half-cycle path
+  from the IDDRs ends at a flip-flop; the last write of a transaction is
+  done at f_0 of the next one), and reads are synchronous (the RAM reads at
+  the address `rd_addr` gets at that edge, so the bytes are ready at the
+  next load; no reads while a write is in progress or at that f_0, so a
+  read and a write never meet at one address). A loop write longer than
+  4096 bytes keeps the first 4096, a longer loop read wraps.
 - **IDELAY.** CLK reaches the IDDRs through BUFIO about 2.3 ns later than the
   data, and with DHQC the Nucleo changes the data only a quarter period after
   each edge: in the timing model the write hold check fails above ~90 MHz
@@ -340,12 +353,12 @@ by CLK, worst slack in ns:
 
 | CLK     | write setup | write hold | sck internal |
 | ------- | ----------- | ---------- | ------------ |
-| 50 MHz  | 2.65        | 2.69       | 5.89         |
-| 75 MHz  | 0.98        | 1.02       | 2.56         |
-| 100 MHz | 0.15        | 0.19       | 0.89         |
-| 110 MHz | -0.08       | -0.04      | 0.43         |
-| 125 MHz | -0.35       | -0.31      | -0.11        |
-| 140 MHz | -0.57       | -0.53      | -0.54        |
+| 50 MHz  | 2.65        | 2.69       | 6.12         |
+| 75 MHz  | 0.98        | 1.02       | 2.79         |
+| 100 MHz | 0.15        | 0.19       | 1.12         |
+| 110 MHz | -0.08       | -0.04      | 0.66         |
+| 125 MHz | -0.35       | -0.31      | 0.12         |
+| 140 MHz | -0.57       | -0.53      | -0.31        |
 
 (With the PRBS opcodes, the input/CLK delay opcode and the CLK IDELAY,
 power-up taps. The PRBS write check is pipelined: the IDDR data arrives
@@ -360,7 +373,13 @@ expanded in the clk domain), so DUMMY must be at least 3. Before that these
 were the worst sck internal paths (IDDR at a rising edge -> 2..4 LUTs -> the
 falling edge after it, half a period); now they have 1.5..2.1 ns at
 100 MHz, and the worst is the write data into the receive buffer (IDDR ->
-1 LUT -> distributed RAM, also half a period), at 0.89 ns. Each step of s (one tap)
+1 LUT -> distributed RAM, also half a period), at 0.89 ns. With the 4 KB
+loop buffer (2026-12-09; the table has its numbers, I/O unchanged) that
+path has 1.20 ns (placement), the worst is the PRBS compare register
+(IDDR -> 1 LUT -> `cq_d1`, half a period) at 1.12 ns, the loop buffer's
+write register 1.28 ns; the block RAM paths are full-period: 2.76 ns into
+the read address (`rd_addr_nx`), 3.84 ns from the RAM to the read
+registers. Each step of s (one tap)
 moves the sample point 78 ps. The read clock-to-out is 3.44..9.13 ns now
 (was 3.19..8.30), the CLK IDELAY's own delay; DQS moves with the data.
 
@@ -957,13 +976,36 @@ test (`u3`, 100,000 loop transfers each, read excess 254 minus 62 bytes):
 
 #### 4096-byte transfers (2026-12-09)
 
-The Nucleo takes `n<n>` up to 4096 now, `loop_test.py --length` too, for
-the PRBS modes only (`--mode read` / `write`, `--calibrate`,
+The Nucleo takes `n<n>` up to 4096 now, `loop_test.py --length` too, at
+first for the PRBS modes only (`--mode read` / `write`, `--calibrate`,
 `--wcalibrate`, `--wauto`): this design checks PRBS writes of any length
 up to 64 KB (16-bit count) and sends PRBS reads of any length, but the
-loop buffer (`rx` RAM) is 256 bytes, so `--mode loop` / `loopprbs`,
-`--auto` and `--hcalibrate` stay at 256 (`loop_test.py` refuses, the
-Nucleo too). `autocal.py` stays at 256 (it verifies with loop transfers).
+loop buffer was 256 bytes then. Since the 4 KB loop buffer (later the same
+day, see "Design" / "Buffers") `--mode loop` / `loopprbs`, `--auto`,
+`--hcalibrate` and `autocal.py --length` take up to 4096 too.
+
+**4 KB loop buffer on hardware (2026-12-09, `u3,b2,x32,a2`, recommended
+settings, no recalibration):**
+
+- `quicktest_u3.sh` (256-byte loop transfers, now through the block
+  RAM): 0 bad, 1,000,000 each at 75 / 80 / 90 MHz, TIME and transfer
+  rate as before.
+- 4096-byte loop transfers, `--mode loop` and `loopprbs`, 100,000 each at
+  80 MHz `y62` and 90 MHz `y60`: **0 bad** (raw: `loop4k.txt`). TIME
+  excess flat (writes 300-450 ns, reads 280-620 ns): continuous CLK in
+  both directions, ~156 MB/s per direction on the bus at 80 MHz, ~176 at
+  90. ~10,000 round trips of 4 KB per second (`loop_test.py` shows 82 /
+  87 MB/s, both directions counted).
+- 10 MHz past 256 bytes on fewer lines (the even/odd bank alternation):
+  `l4 q1` 600 bytes 10,000 clean; `l1 q0` 64 and 300 bytes 1,000 each
+  clean.
+- **`l1 q1` (1 line with DQS) fails every transfer, at 64 bytes too**, so
+  not the new buffer: the two reads agree, and the bytes read only ever
+  have bits 7, 6, 1, 0 set (cycles 2 and 3 of each byte read as 0). 1 line
+  was only ever brought up with `q0` (2026-12-05), DQS on 8 lines; the
+  simulation passes `l1` with DQS, so this is on the Nucleo side or the
+  wiring of single-line DQS reads. Not investigated (`l1 q1` isn't used
+  for anything); `l4 q1` and `l8 q1` work.
 
 Sweep at the recommended 80 and 90 MHz settings, 100,000 PRBS reads and
 writes each of 64, 256, 1024 and 4096 bytes, `u1` and `u2` (details and

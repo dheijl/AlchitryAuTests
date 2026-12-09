@@ -416,7 +416,7 @@ def main():
                          " u2 = the same with SR polling (the 2026-12-09 run; ~2 %% stalls at 90 MHz),"
                          " u1 = 32-bit CPU access (the 2026-12-08 runs)")
     ap.add_argument("--outdir", help="directory for log, report and harvest files (default autocal_<date>_<time>)")
-    ap.add_argument("--length", type=int, default=256, help="bytes per transfer (default 256)")
+    ap.add_argument("--length", type=int, default=256, help="bytes per transfer, even, 2..4096 (default 256; above 256 needs the Au's 4 KB loop buffer, 2026-12-09)")
     ap.add_argument("--read-cal", type=int, default=5000, help="PRBS reads per y (default 5000)")
     ap.add_argument("--write-cal", type=int, default=10000, help="PRBS writes per s (default 10000)")
     ap.add_argument("--auto-xfers", type=int, default=2000000, help="as loop_test.py (default 2000000)")
@@ -441,8 +441,8 @@ def main():
         sys.exit("--rates: whole MHz, comma separated")
     if not rates or any(not 10 <= f <= 140 for f in rates):
         sys.exit("--rates must be 10..140 MHz")
-    if a.length % 2 or not 2 <= a.length <= 256:
-        sys.exit("--length must be even, 2..256")
+    if a.length % 2 or not 2 <= a.length <= 4096:
+        sys.exit("--length must be even, 2..4096")
     if a.taps:
         try:
             parse_init(a.taps)

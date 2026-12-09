@@ -45,11 +45,12 @@
 // Any other opcode is ignored (the Au never drives the bus and the data is
 // discarded).
 //
-// A loop write stores its data in the receive buffer like a write, but sets
-// neither last_wr nor last_rd, so the system side doesn't echo it to the
-// serial port (which would take 2.6 ms for 256 bytes at 1 Mbaud). A loop
-// read returns the receive buffer from address 0, i.e. what the last write
-// stored, with no 0xFF filler (beyond 256 bytes it wraps around).
+// A loop write stores its data like a write, but sets neither last_wr nor
+// last_rd, so the system side doesn't echo it to the serial port (which
+// would take 2.6 ms for 256 bytes at 1 Mbaud). Every write (normal, loop,
+// PRBS) also goes to the loop buffer (block RAM, LOOP_LEN = 4096 bytes); a
+// loop read returns it from address 0, i.e. what the last write stored,
+// with no 0xFF filler (beyond 4096 bytes it wraps around).
 //
 // PRBS data: a 32-bit Galois LFSR, taps 32,22,2,1 (mask 0x80200003),
 // loaded with the seed from the address phase (seed 0 -> 0xFFFFFFFF, an
@@ -98,7 +99,8 @@
 //
 // Reads return the transmit buffer (tx_len bytes from address 0), then 0xFF.
 // Writes go to the receive buffer from address 0 (at most 256 bytes are
-// kept); rx_count says how many bytes arrived.
+// kept, for the system side's echo) and to the loop buffer (4096); rx_count
+// says how many bytes the receive buffer got.
 //
 // DQS: driven together with the read data, from the same kind of I/O cell
 // register: low in the cycle before the data, then high with the first
@@ -185,7 +187,7 @@ module ospi_peripheral #(
     // last transaction (SCK domain: use only while NCS is high)
     output logic       last_rd = 1'b0,  // it was a read
     output logic       last_wr = 1'b0,  // it was a write
-    output logic [8:0] rx_count = '0,   // bytes written by it (0..256)
+    output logic [8:0] rx_count,        // bytes it put in the receive buffer (0..256)
     output logic       ncs_idle,        // NCS high, filtered and synchronised to clk
     // DEBUG: the last opcode as received (0xA5 until the first decode)
     output logic [7:0] dbg_op = 8'hA5
@@ -220,6 +222,8 @@ module ospi_peripheral #(
     localparam logic [31:0] LFSR_TAPS = 32'h80200003;
     localparam logic [31:0] SEED0     = 32'hFFFFFFFF;  // used for seed 0
     localparam int          NSTAT     = 29;            // status bytes
+    localparam int          LOOP_LEN  = 4096;          // loop buffer bytes (block RAM)
+    localparam int          LA        = $clog2(LOOP_LEN); // loop buffer address bits
 
     // 8 LFSR steps (one byte)
     function automatic logic [31:0] lfsr_step8(input logic [31:0] s);
@@ -431,6 +435,24 @@ module ospi_peripheral #(
 
     assign rx_rdata = rx_raddr[0] ? rx_odd[rx_raddr[7:1]] : rx_even[rx_raddr[7:1]];
 
+    // The loop buffer: two LOOP_LEN / 2 x 8 block RAMs, even and odd bytes,
+    // both ports on the falling edge of sck_fab. Block RAM was needed for
+    // 4 KB (the receive buffer above is distributed RAM: 256 bytes, read
+    // asynchronously). Unlike distributed RAM it reads synchronously and
+    // has a longer setup time, so (see the SCK domain below):
+    //  - writes go through a register first (lw_*: the bytes completed at
+    //    f_(n+1) are written to the RAM at the next falling edge), so the
+    //    half-cycle IDDR -> fabric path ends at a flip-flop, not at the RAM;
+    //    the last write of a transaction is done at f_0 of the next one
+    //    (CLK stops after the write; a loop read only reads from its last
+    //    dummy cycle on, long after f_0);
+    //  - reads use the address rd_addr gets at this edge (rd_addr_nx), so
+    //    lq_even/lq_odd hold the bytes at rd_addr when they are loaded at
+    //    the next edge. Not while a write is in progress or at f_0 (phase
+    //    still WR then): no read and write of the same address at one edge.
+    (* ram_style = "block" *) logic [7:0] lp_even [LOOP_LEN / 2];
+    (* ram_style = "block" *) logic [7:0] lp_odd  [LOOP_LEN / 2];
+
     // ------------------------------------------------------ SCK domain
     // `fresh`: set while NCS is high, cleared by the first falling edge.
     // So it is 1 exactly while f_0 is being processed.
@@ -454,7 +476,7 @@ module ospi_peripheral #(
     logic [5:0] wsh     = '0;       // write, 1 line: bits of the current byte so far
     logic [7:0] rd_b0   = 8'hff;    // read: the byte(s) being sent
     logic [7:0] rd_b1   = 8'hff;
-    logic [8:0] rd_addr = '0;       // read: the next byte to load
+    logic [12:0] rd_addr = '0;      // read: the next byte to load (13 bits: the loop buffer wraps at 4096)
     src_t       src     = S_TX;     // read: where the data comes from
     logic       addr_rd = 1'b0;     // address phase: a read follows (else a write)
     logic       addr_dly = 1'b0;    // address phase: set input delay, no data
@@ -467,6 +489,12 @@ module ospi_peripheral #(
     logic        lfsr_ld   = 1'b0;  // f_40: load the LFSR from last_seed
     logic        pchk      = 1'b0;  // PRBS write: check the incoming bytes
     logic        pw_pend   = 1'b0;  // a PRBS write is not counted yet
+    // loop buffer write register (see the buffers above)
+    logic          lw_even = 1'b0, lw_odd = 1'b0;
+    logic [LA-2:0] lw_addr = '0;
+    logic [7:0]    lw_d_even = '0, lw_d_odd = '0;
+    logic [7:0]    lq_even, lq_odd;     // loop buffer read data: the bytes at rd_addr
+    logic [12:0]   rx_cnt = '0;         // bytes written by this transaction (0..LOOP_LEN)
     // The incoming bytes are complete only half a period before the falling
     // edge that checks them (wb comes straight from the IDDRs), so that edge
     // only registers the compare (cq_*); the counters follow at the next
@@ -514,19 +542,19 @@ module ospi_peripheral #(
     // read: the next byte(s) from the transmit buffer, 0xFF after tx_len,
     // for a loop read from the receive buffer, or the status bytes (PRBS
     // reads take theirs from the LFSR at the load below)
-    logic [8:0] rd_next;
+    logic [12:0] rd_next;
     logic [7:0] tx_b0, tx_b1;
     logic [7:0] lp_b0, lp_b1;
     logic [7:0] st_b0, st_b1;
     logic [7:0] src_b0, src_b1;
-    assign rd_next = rd_addr + 9'd1;
-    assign tx_b0 = rd_addr < {1'b0, tx_len}
+    assign rd_next = rd_addr + 13'd1;
+    assign tx_b0 = rd_addr < 13'(tx_len)
                  ? (rd_addr[0] ? tx_odd[rd_addr[7:1]] : tx_even[rd_addr[7:1]]) : 8'hff;
-    assign tx_b1 = rd_next < {1'b0, tx_len} ? tx_odd[rd_addr[7:1]] : 8'hff;   // 8 lines: rd_addr is even
-    assign lp_b0 = rd_addr[0] ? rx_odd[rd_addr[7:1]] : rx_even[rd_addr[7:1]];
-    assign lp_b1 = rx_odd[rd_addr[7:1]];
-    assign st_b0 = rd_addr < 9'(NSTAT) ? stat[rd_addr[4:0]] : 8'hff;
-    assign st_b1 = rd_next < 9'(NSTAT) ? stat[rd_next[4:0]] : 8'hff;
+    assign tx_b1 = rd_next < 13'(tx_len) ? tx_odd[rd_addr[7:1]] : 8'hff;   // 8 lines: rd_addr is even
+    assign lp_b0 = rd_addr[0] ? lq_odd : lq_even;
+    assign lp_b1 = lq_odd;
+    assign st_b0 = rd_addr < 13'(NSTAT) ? stat[rd_addr[4:0]] : 8'hff;
+    assign st_b1 = rd_next < 13'(NSTAT) ? stat[rd_next[4:0]] : 8'hff;
     always_comb
         case (src)
             S_LOOP:  {src_b0, src_b1} = {lp_b0, lp_b1};
@@ -542,6 +570,10 @@ module ospi_peripheral #(
     logic load;
     assign load = dummy_last || (phase == RD && last_sl);
 
+    // rd_addr after this edge (the loop buffer reads there, see above)
+    logic [12:0] rd_addr_nx;
+    assign rd_addr_nx = fresh ? 13'd0 : load ? rd_addr + (width == W8 ? 13'd2 : 13'd1) : rd_addr;
+
     // write: the two transfers of the previous cycle
     logic [7:0] wa, wb;
     assign wa = d0_prev;
@@ -549,7 +581,8 @@ module ospi_peripheral #(
 
     // write: the byte(s) completed by this cycle
     logic       rx_we;
-    logic       we_even, we_odd;
+    logic       we_even, we_odd;    // receive buffer
+    logic       le_even, le_odd;    // loop buffer
     logic [7:0] wd_even, wd_odd;
     always_comb begin
         case (width)
@@ -557,14 +590,18 @@ module ospi_peripheral #(
             W4:      {wd_even, wd_odd} = {2{wa[3:0], wb[3:0]}};
             default: {wd_even, wd_odd} = {2{wsh, wa[0], wb[0]}};
         endcase
-        // W8 writes both banks every cycle; W1/W4 alternate on rx_count[0]
-        we_even = rx_we && (width == W8 || !rx_count[0]);
-        we_odd  = rx_we && (width == W8 ||  rx_count[0]);
+        // W8 writes both banks every cycle; W1/W4 alternate on rx_cnt[0].
+        // The loop buffer takes LOOP_LEN bytes, the receive buffer 256.
+        le_even = rx_we && (width == W8 || !rx_cnt[0]);
+        le_odd  = rx_we && (width == W8 ||  rx_cnt[0]);
+        we_even = le_even && rx_cnt[12:8] == '0;
+        we_odd  = le_odd  && rx_cnt[12:8] == '0;
     end
 
     logic byte_done;                // write: this cycle completes byte(s)
     assign byte_done = !fresh && phase == WR && !wfirst && last_sl;
-    assign rx_we = byte_done && !rx_count[8];
+    assign rx_we = byte_done && !rx_cnt[LA];
+    assign rx_count = rx_cnt[12:8] != '0 ? 9'd256 : rx_cnt[8:0];
 
     // PRBS write: compare with the LFSR (1 and 4 lines: wd_even = wd_odd,
     // one byte; 8 lines: two bytes). bad0/bad1 are from the registered
@@ -577,8 +614,25 @@ module ospi_peripheral #(
     assign bad1  = |cq_d1;
 
     always_ff @(negedge sck_fab) begin
-        if (we_even) rx_even[rx_count[7:1]] <= wd_even;
-        if (we_odd)  rx_odd [rx_count[7:1]] <= wd_odd;
+        if (we_even) rx_even[rx_cnt[7:1]] <= wd_even;
+        if (we_odd)  rx_odd [rx_cnt[7:1]] <= wd_odd;
+    end
+
+    // loop buffer: register the write, write the RAM one edge later; read
+    // at rd_addr_nx (see the buffers above). lw_* is 0 at f_0 (rx_we is),
+    // so f_0 does the last write of the previous transaction and no new one.
+    always_ff @(negedge sck_fab) begin
+        lw_even   <= le_even;
+        lw_odd    <= le_odd;
+        lw_addr   <= rx_cnt[LA-1:1];
+        lw_d_even <= wd_even;
+        lw_d_odd  <= wd_odd;
+        if (lw_even) lp_even[lw_addr] <= lw_d_even;
+        if (lw_odd)  lp_odd [lw_addr] <= lw_d_odd;
+        if (phase != WR) begin
+            lq_even <= lp_even[rd_addr_nx[LA-1:1]];
+            lq_odd  <= lp_odd [rd_addr_nx[LA-1:1]];
+        end
     end
 
     always_ff @(negedge sck_fab) begin
@@ -589,8 +643,7 @@ module ospi_peripheral #(
             ibit     <= 3'd1;
             ishift   <= {7'b0, in_r[0]};
             lfsr_ld  <= 1'b0;
-            rd_addr  <= '0;
-            rx_count <= '0;
+            rx_cnt   <= '0;
             last_rd  <= 1'b0;
             last_wr  <= 1'b0;
         end else begin
@@ -707,7 +760,7 @@ module ospi_peripheral #(
                         wsh <= {wsh[3:0], wa[0], wb[0]};
                         sl  <= sl + 2'd1;
                         if (rx_we)
-                            rx_count <= rx_count + (width == W8 ? 9'd2 : 9'd1);
+                            rx_cnt <= rx_cnt + (width == W8 ? 13'd2 : 13'd1);
                         if (pchk && byte_done)
                             lfsr <= width == W8 ? l16 : l8;
                     end
@@ -717,11 +770,11 @@ module ospi_peripheral #(
             if (load) begin
                 rd_b0   <= src_b0;
                 rd_b1   <= src_b1;
-                rd_addr <= rd_addr + (width == W8 ? 9'd2 : 9'd1);
                 if (src == S_PRBS)
                     lfsr <= width == W8 ? l16 : l8;
             end
         end
+        rd_addr <= rd_addr_nx;  // 0 at f_0
 
         // PRBS write check, stage 1: register the compare (byte_done is 0
         // at f_0)

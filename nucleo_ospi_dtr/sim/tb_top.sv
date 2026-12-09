@@ -19,7 +19,8 @@
 // The first round checks the input delay opcode (0xD0): the power-up taps in
 // the status, PRBS writes at several data taps and CLK taps, per-line masks.
 // Then a loopback round for each width (loop write, loop read twice, no
-// serial output, no DRQ). The last normal round reads 196 and writes 256
+// serial output, no DRQ), and rounds for the 4 KB loop buffer (4096 bytes,
+// past 256 on 4 and 1 line, 2 bytes, a 4100-byte write that wraps). The last normal round reads 196 and writes 256
 // bytes (the most the Au keeps), so the echo FIFO fills up and COPY has to
 // wait for it. The round after that puts 3 ns high glitches on NCS in the
 // middle of the read and the write, as the Au's own read data did on
@@ -352,9 +353,17 @@ module tb;
     // loopback (r<n> in the Nucleo firmware): loop write, loop read, which
     // must return the written data; neither may reach the serial port or
     // raise DRQ
+    // More than 256 bytes: PRBS data (pattern repeats every 256 bytes, so it
+    // would hide a loop buffer address bit that is ignored).
     task automatic loop_round(int i, int width, bit use_dqs, int n);
-        bytes_t wdata = pattern(i, n);
+        bytes_t wdata;
         bytes_t rdata;
+
+        // (not ?: : xsim makes a 1-byte queue of a conditional between queues)
+        if (n > 256)
+            wdata = prbs(32'hC0DE_0000 + i, n);
+        else
+            wdata = pattern(i, n);
 
         $display("%0t: round %0d: loopback, %0d line(s), DQS %0d, %0d bytes",
                  $time, i, width, use_dqs, n);
@@ -378,6 +387,24 @@ module tb;
             $error("loopback: DRQ raised");
             errors++;
         end
+    endtask
+
+    // loop write of more than the loop buffer holds (4096): the bytes after
+    // 4096 are dropped, a loop read wraps around to address 0
+    task automatic loop_wrap_round(int i, int width, int n);
+        bytes_t wdata = prbs(32'hBEEF_0000 + i, n);
+        bytes_t want, rdata;
+
+        $display("%0t: round %0d: loopback wrap, %0d line(s), %0d bytes", $time, i, width, n);
+        for (int k = 0; k < n; k++)
+            want.push_back(wdata[k % 4096]);
+        loop_ops = 1'b1;
+        ospi_write(width, wdata);
+        #1000;
+        ospi_read(width, n, 1'b1, rdata);
+        compare("loop READ (wrap)", rdata, want);
+        loop_ops = 1'b0;
+        #1000;                          // NCS high before the next round
     endtask
 
     // ---------------------------------------------------------------- PRBS
@@ -568,6 +595,20 @@ module tb;
             loop_round(n, widths[w], 1'b1, widths[w] == 8 ? 256 : 64);
             n++;
         end
+        // the 4 KB loop buffer (block RAM): full on 8 lines, past 256 bytes on
+        // 4 and 1 line (the even/odd bank alternation), 1 line without DQS,
+        // the shortest transfer (its only write is done at f_0 of the read),
+        // and a write longer than the buffer (wraps)
+        loop_round(n, 8, 1'b1, 4096);
+        n++;
+        loop_round(n, 4, 1'b1, 600);
+        n++;
+        loop_round(n, 1, 1'b0, 300);
+        n++;
+        loop_round(n, 8, 1'b1, 2);
+        n++;
+        loop_wrap_round(n, 8, 4100);
+        n++;
         // PRBS for each width with and without DQS, 8 lines also 196 bytes
         // and seed 0
         for (int s = 0; s < 2; s++)
@@ -576,6 +617,9 @@ module tb;
                 n++;
             end
         prbs_round(n, 8, 1'b1, 196, 32'h0);
+        n++;
+        // longer than the receive buffer: checked and stored in the loop buffer
+        prbs_round(n, 8, 1'b1, 1000, 32'h0BAD_5EED);
         n++;
         // seeds whose PRBS writes failed on hardware (2026-12-07, f80 l8):
         // clean PRBS writes, the status must show no bad byte

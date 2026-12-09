@@ -113,8 +113,9 @@ Things to know:
   - -i takes the same settings as serial_test.py (f, l, q, d, y, k, w, u,
     i, j; e has no effect here). Without -i the Nucleo keeps its current settings.
   - --length must be even (2..4096), as for the Nucleo's other DTR transfers;
-    loop transfers (--mode loop/loopprbs, --auto, --hcalibrate) at most 256
-    (the Au's receive buffer), PRBS reads/writes up to 4096.
+    loop transfers (--mode loop/loopprbs, --auto, --hcalibrate) too since
+    the Au got a 4 KB loop buffer (2026-12-09; an older Au bitstream wraps
+    loop reads at 256, so every longer loop transfer fails).
   - Transfer i of a run gets the same data for the same --seed and
     --length, so a failing run can be repeated exactly.
   - The ST-LINK port must not be open in another program.
@@ -133,7 +134,7 @@ from serial_test import find_port, nucleo_init, parse_init
 FIRMWARE = "Nucleo_OSPI_DTR"
 LEN_EVEN = True             # DTR: the Nucleo takes even lengths only
 MAX_LEN = 4096              # the Nucleo's MAX_LEN (n<n>)
-LOOP_MAX = 256              # loop transfers: the Au's receive buffer (au::LOOP_MAX)
+LOOP_MAX = 4096             # loop transfers: the Au's loop buffer (au::LOOP_MAX; 256 before 2026-12-09)
 MODES = {"loop": 0, "read": 1, "write": 2, "loopprbs": 3}  # m<n>
 
 
