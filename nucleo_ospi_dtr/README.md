@@ -45,6 +45,8 @@ that later turned out wrong corrected where they stand. The outcome:
   GND** (2026-12-10, "Fourth run: IO0 and IO7 twisted with GND"): 19 clean
   `y` values, IO0's write window 18 taps (it was 3), the same verification
   and all margins clean. Before that twist it passed without margin.
+  A GND twist on IO5 afterwards widened IO4 (20 -> 37 taps) and IO5
+  (12 -> 17); "Fifth run: IO5 twisted with GND".
 - **The clock runs continuously only with MDMA** (`u3,b2,x32,a2`: 32-byte
   read requests, the CPU writes the head of each write and stays off the
   bus during the data phase). The HAL's byte-by-byte FIFO access and the
@@ -56,10 +58,11 @@ that later turned out wrong corrected where they stand. The outcome:
   delays `i`, `j`), harvests rare failing transfers and replays them,
   verifies with long random runs and checks the margins ("Everything in
   one run: `autocal.py`", "Calibrating from scratch"; "Checking a change
-  without recalibrating" after a change).
+  without recalibrating" after a change; "Quick recalibration with
+  `autocal.py`" for the shortest run).
 - **The limits are the wiring and the STM32H72x:**
   - crosstalk and ground bounce on the jumper wires (twisting GND with
-    IO3, CLK, IO1, IO4, IO0 and IO7 helped each time), and one DQS delay for all
+    IO3, CLK, IO1, IO4, IO0, IO7 and IO5 helped each time), and one DQS delay for all
     lines: the Nucleo can't deskew reads per line, the Au's Artix-7 HR
     banks have no output delay;
   - DQS only works on 8 lines (errata ES0491 2.8.8, `l1 q1` reads come
@@ -1988,6 +1991,44 @@ pass, 20,000,000 loop transfers and 5,000,000 writes clean, `y` ±2 and
   stopped moving after round 2), 80 and 90 MHz needed 1.
 - 100 MHz on this wiring: no clean `y` at all, so 90 MHz is the limit.
 
+#### Fifth run: IO5 twisted with GND (2026-12-10)
+
+A GND wire twisted with IO5, the narrowest write line at every rate
+after the fourth run. 90 MHz only, with the reduced counts of "Quick
+recalibration with `autocal.py`" (`--harvest h_known.txt --harvest
+autocal_20261210_210803/h90.txt`, `u3`, 256 bytes),
+`autocal_20261210_225251/`, 11.8 minutes. Pass, then checked with the
+full-length loop run: `./loop_test.py -n 20000000 -i <result>` **0 bad
+in 20,000,000** (217 s, 92,000 transfers/s). The margin runs were not
+done (`--margin-xfers 0`).
+
+| 90 MHz | fourth run | fifth run (IO5 twisted) |
+| ------ | ---------- | ----------------------- |
+| reads: PRBS / clean in all harvested / set | `y43..y73` / `y50..y68` (19) / `y59` | `y41..y77` / `y49..y67` (19) / `y58` |
+| write taps | `j9,i1:1,i0:a,i12:4,i6:10,i3:20,i15:40,i4:80` | `j10,i0:3,i13:4,i2:8,i15:10,i6:20,i16:40,i5:80` |
+| IO0 | `s-16..s1` (18) | `s-17..s-3` (15) |
+| IO1 | `s-15..s-3` (13) | `s-15..s-4` (12) |
+| IO2 | `s-20..s26` (47) | `s-20..s26` (47) |
+| IO3 | `s-15..s-3` (13) | `s-16..s0` (17) |
+| IO4 | `s-12..s7` (20) | **`s-13..s23` (37)** |
+| IO5 | `s-11..s0` (12) | **`s-12..s4` (17)** |
+| IO6 | `s-13..s26` (40) | `s-13..s26` (40) |
+| IO7 | `s-14..s4` (19) | `s-15..s5` (21) |
+
+- **IO4 gained most, not IO5**: 17 taps, all on the late edge (the
+  pattern of IO0 after its twist). IO4 and IO5 run next to each other, so
+  the ground on IO5 also took noise off IO4. IO5 itself gained 5.
+- IO0 lost 3 taps on the late side. The reduced counts tend to widen
+  windows, not narrow them, so this is probably real; 15 taps is still
+  plenty.
+- **Reads unchanged** (19 clean `y` values): they are limited by IO0
+  and IO7, which this twist didn't touch.
+- The narrowest write line is now **IO1** (12 taps), already twisted.
+  The only lines without a twist, IO2 and IO6, are the widest, so
+  another plain twist has little left to gain.
+- 75 and 80 MHz are not recalibrated for this wiring yet; their settings
+  below are from the fourth run.
+
 ### Checking a change without recalibrating
 
 After a significant change to the Au design (for example the f_8 opcode
@@ -2028,6 +2069,54 @@ unchanged. Run the steps in order and stop at the first that fails
 - If 75 or 80 MHz fail but 10 MHz is clean, compare `timing.sh` with the
   table in "Timing": if the I/O numbers moved, recalibrate (from step 3 of
   "Calibrating from scratch").
+
+### Quick recalibration with `autocal.py` (reduced counts)
+
+When the quick test above fails at 90 MHz (or a wire was touched) and the
+full `./autocal.py --rates 90` (16 minutes on 2026-12-10) is more than
+needed, the same steps run with about 10x fewer transfers, the known bad
+reads replayed and no margin runs:
+
+```
+./autocal.py --rates 90 --harvest h_known.txt --harvest autocal_20261210_210803/h90.txt \
+  --read-cal 1000 --write-cal 2000 --auto-xfers 200000 --wauto-xfers 100000 \
+  --verify-loop 2000000 --verify-write 500000 --margin-xfers 0
+```
+
+| parameter                   | quick     | default   | what it sets                                       |
+| --------------------------- | --------- | --------- | -------------------------------------------------- |
+| `--harvest`                 | 2 files   | none      | known bad read transfers, replayed in every step 3 |
+| `--read-cal`                | 1000      | 5000      | step 1: PRBS reads per `y` (y1..y128)              |
+| `--write-cal`               | 2000      | 10000     | step 2: PRBS writes per skew value (s-31..s31)     |
+| `--wauto-xfers`             | 100000    | 1000000   | step 2: PRBS writes per write harvest run          |
+| `--auto-xfers`              | 200000    | 2000000   | step 3: loop transfers per read harvest run        |
+| `--verify-loop`             | 2000000   | 20000000  | step 5: loop transfers at the final settings       |
+| `--verify-write`            | 500000    | 5000000   | step 5: PRBS writes at the final settings          |
+| `--margin-xfers`            | 0         | 1000000   | step 5: margin runs at `y`±2, `j`±2 (0 = none)     |
+
+- **11.8 minutes** at 90 MHz (`autocal_20261210_225251/`), against 16 for
+  the default counts: not much shorter. Most of the time is the read
+  harvest's final replays, which these counts leave at the default
+  (`--auto-reads 2000`: 409 harvested transfers x 2000 reads x 128 `y` x 3
+  replays, about 7 of the 12 minutes). The step 5 verification took
+  under a minute. Adding `--auto-reads 200` should cut those replays
+  to under a minute (not tried yet), at the cost of seeing only failures
+  that hit at least once in 200 reads of a known bad transfer.
+- **Less proof**: errors rarer than about 1 in 10^6 can be missed. That is
+  acceptable at 90 MHz since the IO0/IO7 twist (19 clean `y` values, write
+  windows of 12+ taps), not without that margin. Follow it with
+  `./loop_test.py -n 20000000 -i <the final -i>` (about 6 minutes) before
+  relying on the result, and copy the new settings into `quicktest_u3.sh`.
+- `--harvest` takes read transfers only. The 90 MHz bad writes
+  (`autocal_20261210_210803/w90.txt`) are replayed only by
+  `./loop_test.py --wauto --wharvest autocal_20261210_210803/w90.txt ...`.
+- An older `h90.txt` can still be replayed after a wiring change: it only
+  adds known bad transfers to the replays. That is what the
+  2026-12-10 22:52 run after the IO5 twist did. A run's `h90.txt` holds
+  only the transfers that run newly harvested, so give later runs every
+  earlier `h90.txt` as its own `--harvest`.
+- For other rates the same counts apply; drop the `h90.txt` harvest or use
+  that rate's file.
 
 ### Calibrating from scratch
 
@@ -2099,9 +2188,15 @@ run: IO0 and IO7 twisted with GND"; `u3`, all `y` ±2 and `j` ±2 clean):
   54 clean `y` values (`y33..y86`), narrowest write window 21 taps (IO5).
 - **75 MHz: `-i f75,l8,q1,k1,y65,u3,b2,x32,a2,j12,i1:9,i0:2,i12:4,i7:10,i3:20,i14:40,i4:80`**,
   74 clean `y` values (`y29..y102`), narrowest write window 28 taps (IO5).
-- **90 MHz: `-i f90,l8,q1,k1,y59,u3,b2,x32,a2,j9,i1:1,i0:a,i12:4,i6:10,i3:20,i15:40,i4:80`**
-  (180 MB/s on the bus), 19 clean `y` values (`y50..y68`), narrowest
-  write window 12 taps (IO5). Now with margin too.
+- **90 MHz: `-i f90,l8,q1,k1,y58,u3,b2,x32,a2,j10,i0:3,i13:4,i2:8,i15:10,i6:20,i16:40,i5:80`**
+  (180 MB/s on the bus), with IO5 twisted with GND too ("Fifth run: IO5
+  twisted with GND"): 19 clean `y` values (`y49..y67`), narrowest write
+  window 12 taps (IO1), 20,000,000 loop transfers clean; margin runs not
+  done. Before the IO5 twist:
+  `-i f90,l8,q1,k1,y59,u3,b2,x32,a2,j9,i1:1,i0:a,i12:4,i6:10,i3:20,i15:40,i4:80`,
+  19 clean `y` values (`y50..y68`), narrowest write window 12 taps (IO5).
+
+75 and 80 MHz above are from before the IO5 twist (to be recalibrated).
 
 Before the IO0/IO7 twist (2026-12-09):
 
