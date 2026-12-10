@@ -119,8 +119,8 @@ the SDR firmware gets no answer from this design instead of garbage:
 - The first data transfer is sampled on the rising edge after the
   instruction (writes) or after the dummy cycles (reads). This follows from
   RM0468 (the OCTOSPI changes its outputs on the falling edge in SDR and
-  samples DTR data half a cycle after the device sends it) but is still to
-  be confirmed on hardware.
+  samples DTR data half a cycle after the device sends it), and was
+  confirmed on hardware at 10 MHz on 1, 4 and 8 lines ("Results so far").
 - **Write padding:** the Au processes each data cycle at the falling edge
   after it, and CLK stops after the last data edge. So the Nucleo sends one
   more cycle than the data needs: 1 extra byte, 2 on 8 lines (to keep the
@@ -1003,8 +1003,9 @@ length, fixed overhead doesn't, so the stall time is the excess of
   setup per data phase is cheaper; the rate says nothing about stalls.
 - Details, and how MDMA got there (bursts, chained tail step, timing
   method): Nucleo_OSPI_DTR README, "u2: MDMA".
-- Not done yet: recalibrating and the long runs with `u2`
-  (`autocal.py` uses `u2` since 2026-12-09, `--access`).
+- Recalibrating and the long runs with `u2` were done the same day
+  (`autocal.py --access`, `u2` by default since 2026-12-09): see "Third
+  run: MDMA (`u2`), continuous clock".
 
 #### MDMA reads with 32-byte requests (2026-12-09)
 
@@ -1039,8 +1040,8 @@ test (`u3`, 100,000 loop transfers each, read excess 254 minus 62 bytes):
   excess ~300-320 ns flat over 75-90 MHz, 0 bad (Nucleo_OSPI_DTR README,
   "Write tail"). **So with `u2` both directions run with a continuous
   clock up to 90 MHz, also for 258-byte writes.**
-- Still to do: recalibrating / long runs with `u2` (`autocal.py` has
-  `--access u2`, the default, since 2026-12-09).
+- Recalibrated with `u2` and verified with long runs the same day: see
+  "Third run: MDMA (`u2`), continuous clock".
 
 #### 4096-byte transfers (2026-12-09)
 
@@ -2155,10 +2156,12 @@ GND wires; **B** = Br directly on the Au; **C** = B plus one extra GND wire,
 twisted with IO3 (the current setup). Random data runs use `e1`, so writes
 are checked with random data too; lines are 196 bytes from 75 MHz on.
 
-- The windows at 70 and 75 MHz were measured before the extra GND wire; they
-  are probably wider now.
-- 100 and 110 MHz were not tried with random data after the GND change.
-  Given what it did at 80-90 MHz, that is worth a sweep (start at `y48..y56`).
+- The windows at 70 and 75 MHz were measured before the extra GND wire.
+  70 MHz wasn't measured again; 75 MHz was, with the calibrated write
+  taps and more GND wires: `y43..y95` (see the settings above).
+- After the GND change 100 MHz got only one random-data run, a loop run
+  at `y50` (1.4e-3 per transfer, "Loopback runs"); no `y` sweep with
+  random data at 100 MHz, and 110 MHz not at all (start at `y48..y56`).
 - 80 MHz is the realistic limit: no error in 2 x 1,000,000 loop
   transfers at `y80`, nor in a 46-minute run of 48.6 million (12.4 GB each
   way, error rate below about 1.5e-11 per bit), with about 8 `y` steps of margin each way (`y68` and
@@ -2198,7 +2201,7 @@ calibrated delay.
 **2. Test with random data.** A test line that is mostly a printable ramp
 passed 10000/10000 at 110 MHz and 1000/1000 at 100 MHz; random bytes
 (`serial_test.py --random`) failed 1 line in 10 at the same settings, and
-no `y` was clean at 80-110 MHz. Ramps and text rarely put a single short
+no `y` was clean at 80-110 MHz (before the GND wire twisted with IO3). Ramps and text rarely put a single short
 pulse on one line, or switch most lines the same way at once. A test that
 never sends the worst patterns measures the best case.
 
@@ -2266,7 +2269,8 @@ too (1,000,000 loop transfers). `u1` turned out not to be a continuous
 clock (reads stall a lot, writes a little; "Correction: `u1` stalls CLK
 too"); with MDMA (`u2`, 32-byte read requests) both directions run
 continuously up to 90 MHz, and the recommended settings pass 1,000,000
-loop transfers at 75/80/90 MHz with it (long runs not done yet).
+loop transfers at 75/80/90 MHz with it; recalibrated with MDMA they pass
+20,000,000 loop transfers and 5,000,000 writes per rate.
 With the stalled clock, 80 MHz is the realistic limit of this setup. 90 MHz (`k1 y64`) may or may
 not work depending on the wiring: it passed 2 x 10000 random lines, but
 the loop test found 1.8e-4 errors per transfer.
