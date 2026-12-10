@@ -4,9 +4,10 @@
 # CPU stays off the bus during the data phase, no FIFO counters; u2 polls SR
 # for the FIFO counters, which costs ~2 % CLK stalls at 90 MHz on 4 KB
 # transfers: quicktest_u2.sh)
-# settings: autocal_20261209_182555 (README "Recommended settings per CLK rate")
+# settings: autocal_20261210_213241 (75/80), autocal_20261210_210803 (90)
+#   (README "Recommended settings per CLK rate")
 #
 ./loop_test.py -n 10000 -i f10,l8,q1,k1,y64,u3,b2,x32,a2
-./loop_test.py -n 1000000 -i f75,l8,q1,k1,y69,u3,b2,x32,a2,j17,i0:1,i4:2,i17:4,i5:8,i10:10,i8:20,i19:40,i7:80
-./loop_test.py -n 1000000 -i f80,l8,q1,k1,y62,u3,b2,x32,a2,j16,i0:1,i4:a,i17:4,i10:10,i7:a0,i21:40
-./loop_test.py -n 1000000 -i f90,l8,q1,k1,y60,u3,b2,x32,a2,j15,i0:1,i4:2,i17:4,i3:8,i10:10,i8:20,i22:40,i7:80
+./loop_test.py -n 1000000 -i f75,l8,q1,k1,y65,u3,b2,x32,a2,j12,i1:9,i0:2,i12:4,i7:10,i3:20,i14:40,i4:80
+./loop_test.py -n 1000000 -i f80,l8,q1,k1,y59,u3,b2,x32,a2,j11,i1:9,i0:2,i12:4,i7:10,i3:20,i15:40,i4:80
+./loop_test.py -n 1000000 -i f90,l8,q1,k1,y59,u3,b2,x32,a2,j9,i1:1,i0:a,i12:4,i6:10,i3:20,i15:40,i4:80

@@ -21,7 +21,8 @@ Br; since then the Br is directly on the Au (the 75 MHz results below),
 and one more GND wire (a free GND pin on the Br to a GND pin on the Nucleo's
 Morpho header) is twisted with the IO3 wire (the 80-90 MHz results). Since
 2026-12-08 the IO1 and IO4 wires are each twisted with a GND wire too
-(see "Second run: IO1 and IO4 twisted with GND"). "What this means in practice" at the end covers what wiring
+(see "Second run: IO1 and IO4 twisted with GND"), and since 2026-12-10
+IO0 and IO7 as well ("Fourth run"). "What this means in practice" at the end covers what wiring
 like this does at 100+ MHz.
 
 Why DTR without DQS first, and DQS as an option: see "Why no DQS yet" in
@@ -37,9 +38,13 @@ that later turned out wrong corrected where they stand. The outcome:
   transfers and 5,000,000 PRBS writes without an error, at any transfer
   length up to 4 KB (`autocal.py` gives the same settings at 256 and at
   4096 bytes: "Calibration with 4 KB transfers"). The settings for 75, 80
-  and 90 MHz: "Recommended settings per CLK rate".
-- **90 MHz works without margin:** it passes the same verification, but
-  only 3 `y` values are clean and IO0's write window is 2-3 taps wide.
+  and 90 MHz: "Recommended settings per CLK rate". With IO0 and IO7
+  twisted with GND too (2026-12-10) the 80 MHz margins grew further: 54
+  clean `y` values, narrowest write window 21 taps.
+- **90 MHz (180 MB/s) has margin too since IO0 and IO7 were twisted with
+  GND** (2026-12-10, "Fourth run: IO0 and IO7 twisted with GND"): 19 clean
+  `y` values, IO0's write window 18 taps (it was 3), the same verification
+  and all margins clean. Before that twist it passed without margin.
 - **The clock runs continuously only with MDMA** (`u3,b2,x32,a2`: 32-byte
   read requests, the CPU writes the head of each write and stays off the
   bus during the data phase). The HAL's byte-by-byte FIFO access and the
@@ -54,7 +59,7 @@ that later turned out wrong corrected where they stand. The outcome:
   without recalibrating" after a change).
 - **The limits are the wiring and the STM32H72x:**
   - crosstalk and ground bounce on the jumper wires (twisting GND with
-    IO3, CLK, IO1 and IO4 helped each time), and one DQS delay for all
+    IO3, CLK, IO1, IO4, IO0 and IO7 helped each time), and one DQS delay for all
     lines: the Nucleo can't deskew reads per line, the Au's Artix-7 HR
     banks have no output delay;
   - DQS only works on 8 lines (errata ES0491 2.8.8, `l1 q1` reads come
@@ -64,9 +69,9 @@ that later turned out wrong corrected where they stand. The outcome:
 - **The Au's LEDs** show the bus phases (command, address, read, write):
   "LEDs" under "Design".
 
-Left open (none of it needed): `autocal.py --rates 75,90 --length 4096`;
-twisting GND with IO0 for more margin at 90 MHz; memory-mapped reads
-(the Au would need a real address phase).
+Left open (none of it needed): `autocal.py --rates 75,90 --length
+4096`; memory-mapped reads (the Au would need a real address phase).
+100 MHz has no clean `y` even with every GND twist.
 
 ## Wiring
 
@@ -1929,6 +1934,60 @@ Compared with the second run (`u1`):
 - This run's `h<f>.txt` / `w<f>.txt` are the harvest files to replay on
   this wiring from now on (with `h_known.txt`).
 
+#### Fourth run: IO0 and IO7 twisted with GND (2026-12-10)
+
+Two existing GND wires were (partly) twisted with the IO0 and IO7 wires,
+the two lines that limited 90 MHz. `./autocal.py --rates 90` (`u3`, 256
+bytes), `autocal_20261210_210803/`, 16 minutes. One write pass and one
+read pass were enough this time:
+
+| 90 MHz | third run (`u2`) | fourth run (`u3`, IO0/IO7 twisted) |
+| ------ | ---------------- | ---------------------------------- |
+| reads: PRBS / clean in all harvested / set | `y47..y70` / `y59..y61` / `y60` | `y43..y73` / **`y50..y68`** / `y59` |
+| write taps | `j15,i0:1,i4:2,i17:4,i3:8,i10:10,i8:20,i22:40,i7:80` | `j9,i1:1,i0:a,i12:4,i6:10,i3:20,i15:40,i4:80` |
+| IO0 write window | `s-16..s-14` (3 taps) | **`s-16..s1` (18 taps)** |
+| IO7 write window | `s-15..s0` (16) | `s-14..s4` (19) |
+| verification (loop / writes) | 0 / 20M, 0 / 5M | 0 / 20M, 0 / 5M |
+| margins (1M each) | `y58 y62 j13` clean; `j17` 1.7e-5 (IO0) | **`y57 y61 j7 j11` all clean** |
+
+- **IO0 stopped being the limit**: its write window grew from 3 to 18
+  taps (14 at 80 MHz before the twist). Its late edge moved by 15 taps,
+  the early edge not at all, so the extra ground removed the noise that cut
+  the window off at the late side.
+- **Reads gained as much**: 19 clean `y` values instead of 3, so IO0
+  and IO7 also limited the read window.
+- The narrowest write windows are now IO5 (`s-11..s0`, 12 taps) and IO1
+  and IO3 (`s-15..s-3`, 13 each); IO2 and IO6 stay wide (46 and 40).
+- `j` dropped from 15 to 9 (data taps 0..15): the window middles moved
+  with the wider windows, so `--wauto` chose a different CLK tap.
+- So **90 MHz (180 MB/s on the bus) now has margin in both directions**,
+  close to what 80 MHz had before the twist.
+- `h90.txt` (202 read) and `w90.txt` (505 write transfers) in that
+  directory are the 90 MHz harvest for this wiring.
+
+75 and 80 MHz recalibrated on the same wiring: `./autocal.py --rates
+75,80` (`u3`, 256 bytes), `autocal_20261210_213241/`, 42 minutes. Both
+pass, 20,000,000 loop transfers and 5,000,000 writes clean, `y` ±2 and
+`j` ±2 clean. Compared with the third run (before the twist):
+
+| | 75 MHz before | 75 MHz now | 80 MHz before | 80 MHz now |
+| - | ------------- | ---------- | ------------- | ---------- |
+| reads: clean in all harvested | `y43..y95` (53) | **`y29..y102` (74)** | `y41..y83` (43) | **`y33..y86` (54)** |
+| IO0 write window | `s-27..s-6` (22) | **`s-28..s7` (36)** | `s-22..s-9` (14) | **`s-23..s3` (27)** |
+| IO7 | `s-25..s6` (32) | `s-26..s10` (37) | `s-21..s3` (25) | `s-21..s7` (29) |
+| IO1 / IO3 / IO4 / IO5 | 28 / 30 / 34 / 26 | 29 / 32 / 37 / 28 | 22 / 22 / 25 / 18 | 22 / 23 / 29 / 21 |
+| narrowest line | IO0 (22) | IO5 (28) | IO0 (14) | IO5 (21) |
+
+- The same picture at every rate: **IO0's late edge moved out by 12-15
+  taps, its early edge stayed**, IO7 gained 4-5 taps, the read window
+  grew by 11-21 `y` values, and the other lines changed within the
+  scatter between runs (1-3 taps).
+- IO0 is no longer the narrowest line at any rate; IO5 is, then IO1 and
+  IO3.
+- The 75 MHz write calibration took 4 harvest rounds (the windows
+  stopped moving after round 2), 80 and 90 MHz needed 1.
+- 100 MHz on this wiring: no clean `y` at all, so 90 MHz is the limit.
+
 ### Checking a change without recalibrating
 
 After a significant change to the Au design (for example the f_8 opcode
@@ -2033,14 +2092,28 @@ data path, so the calibration holds; `u2` only for its FIFO counters.
 `quicktest_u3.sh` runs these three (plus 10 MHz), `quicktest_u2.sh` the
 same with `u2`.
 
-- **80 MHz: `-i f80,l8,q1,k1,y62,u3,b2,x32,a2,j16,i0:1,i4:a,i17:4,i10:10,i7:a0,i21:40`**,
-  43 clean `y` values (`y41..y83`), `y` ±2 and `j` ±2 clean. The rate
-  to use.
-- **75 MHz: `-i f75,l8,q1,k1,y69,u3,b2,x32,a2,j17,i0:1,i4:2,i17:4,i5:8,i10:10,i8:20,i19:40,i7:80`**,
+Since 2026-12-10, with IO0 and IO7 twisted with GND as well ("Fourth
+run: IO0 and IO7 twisted with GND"; `u3`, all `y` ±2 and `j` ±2 clean):
+
+- **80 MHz: `-i f80,l8,q1,k1,y59,u3,b2,x32,a2,j11,i1:9,i0:2,i12:4,i7:10,i3:20,i15:40,i4:80`**,
+  54 clean `y` values (`y33..y86`), narrowest write window 21 taps (IO5).
+- **75 MHz: `-i f75,l8,q1,k1,y65,u3,b2,x32,a2,j12,i1:9,i0:2,i12:4,i7:10,i3:20,i14:40,i4:80`**,
+  74 clean `y` values (`y29..y102`), narrowest write window 28 taps (IO5).
+- **90 MHz: `-i f90,l8,q1,k1,y59,u3,b2,x32,a2,j9,i1:1,i0:a,i12:4,i6:10,i3:20,i15:40,i4:80`**
+  (180 MB/s on the bus), 19 clean `y` values (`y50..y68`), narrowest
+  write window 12 taps (IO5). Now with margin too.
+
+Before the IO0/IO7 twist (2026-12-09):
+
+- 80 MHz: `-i f80,l8,q1,k1,y62,u3,b2,x32,a2,j16,i0:1,i4:a,i17:4,i10:10,i7:a0,i21:40`,
+  43 clean `y` values (`y41..y83`), `y` ±2 and `j` ±2 clean.
+- 75 MHz: `-i f75,l8,q1,k1,y69,u3,b2,x32,a2,j17,i0:1,i4:2,i17:4,i5:8,i10:10,i8:20,i19:40,i7:80`,
   53 clean `y` values (`y43..y95`), margins clean.
-- **90 MHz: `-i f90,l8,q1,k1,y60,u3,b2,x32,a2,j15,i0:1,i4:2,i17:4,i3:8,i10:10,i8:20,i22:40,i7:80`**
-  (180 MB/s on the bus), 3 clean `y` values (`y59..y61`), IO0 write window
-  3 taps (`j17` 1.7e-5). Works, without margin.
+- 90 MHz: `-i f90,l8,q1,k1,y60,u3,b2,x32,a2,j15,i0:1,i4:2,i17:4,i3:8,i10:10,i8:20,i22:40,i7:80`,
+  3 clean `y` values (`y59..y61`), IO0 write window 3 taps (`j17`
+  1.7e-5). Works, without margin.
+
+`quicktest_u3.sh` / `quicktest_u2.sh` use the new settings.
 
 Before that, with `u1` (2026-12-08, "Second run: IO1 and IO4 twisted with
 GND"; not a continuous clock: reads stall a lot, writes a little):
@@ -2286,3 +2359,11 @@ return limits this setup. Settings for every rate
 tried: "Recommended settings per CLK rate" above. For another rate, start at
 `y = 10500 / f(MHz) - 54` and sweep. The higher rates need a proper board,
 not other settings.
+
+Update 2026-12-10: with IO0 and IO7 twisted with GND too, **90 MHz has
+margin** (MDMA, continuous clock): IO0's write window went from 3 to 18
+taps, the read window from 3 to 19 `y` values, and all margins are clean
+("Fourth run: IO0 and IO7 twisted with GND"). 75 and 80 MHz gained as
+much (80 MHz: 54 clean `y` values, IO0 27 taps); 100 MHz still has no
+clean `y`. One more GND twist, one more
+step up: this confirms that the ground return sets the limit.
