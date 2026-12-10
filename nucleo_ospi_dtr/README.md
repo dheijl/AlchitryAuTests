@@ -599,7 +599,33 @@ lines 20000..29999 **10000/10000**.
 
 Debug aid: `LED_OPCODE = 1` in `src/alchitry_top.sv` shows the last
 received opcode on the LEDs instead of the status bits (0xA5 before the
-first); it is 0 again.
+first); it is 0 again. (Since 2026-12-10 that is `LED_MODE = 1`; see
+"LEDs" below.)
+
+**LEDs (2026-12-10):** `LED_MODE` in `src/alchitry_top.sv` selects what
+the 8 LEDs show: 0 = the status bits (`led_status`: selected, last
+read/write, DRQ, buffers), 1 = the last opcode received, **2 = the bus
+phases (default)**. In mode 2, each phase has two LEDs:
+
+| phase   | stretched (on for 30 ms after it occurred) | live (brightness = share of time) |
+|---------|--------------------------------------------|-----------------------------------|
+| write   | `led[7]` | `led[3]` |
+| read (dummy cycles + data) | `led[6]` | `led[2]` |
+| address (PRBS seed, 32 SDR cycles) | `led[5]` | `led[1]` |
+| command (opcode, 8 cycles) | `led[4]` | `led[0]` |
+
+The phases themselves are far too short to see (command ~0.1 us at 80
+MHz, a 4 KB data phase ~26 us), hence the stretched LEDs; the live ones
+show the mix, e.g. a loop run lights read and write about equally, PRBS
+reads only light read, address and command, and a calibration's write
+sweep shows the status reads as a dim read LED. `ospi_peripheral`'s
+`dbg_phase` (combinational from the SCK domain and NCS) goes through a
+2-FF synchroniser in `alchitry_top`; the testbench checks that every
+phase shows up and that the live LEDs are off while NCS is high. Build:
+I/O timing unchanged (write su/hold 0.146/0.186 ns at 100 MHz, tco
+3.43..9.13 ns), sck_int 0.85 ns at 100 MHz (placement). On hardware
+(2026-12-10): `quicktest_u3.sh` 0 bad at 10/75/80/90 MHz, timing and
+transfers/s as before.
 
 ### Random data (2026-12-06)
 
@@ -1013,6 +1039,27 @@ settings, no recalibration):**
   with `l8` only (`l4 q1` worked, but isn't supported by ST). Details, and
   the related 2.8.9 (extra bytes after short DQS reads, now flushed by the
   firmware), in the Nucleo_OSPI_DTR README, "DQS errata".
+
+**Calibration with 4 KB transfers (2026-12-10, `autocal_20261210_150915/`):**
+`./autocal.py --rates 80 --length 4096` with the transfer counts divided
+by 16 (same bytes as the 256-byte runs: `--auto-xfers 125000
+--wauto-xfers 62500 --pick-xfers 312500 --verify-loop 1250000
+--verify-write 312500 --margin-xfers 62500`), `u3`, 37 minutes. **Pass,
+and the same settings as with 256 bytes** (`autocal_20261209_182555/`, `u2`):
+
+| 80 MHz | 256 bytes | 4096 bytes |
+|--------|-----------|------------|
+| reads: PRBS / clean in all / set | y35..y92 / y41..y83 / y62 | y36..y87 / y42..y85 / y63 |
+| write taps | `j16,i0:1,i4:a,i17:4,i10:10,i7:a0,i21:40` | `j17,i0:1,i5:a,i18:4,i12:10,i8:20,i22:40,i7:80` |
+| IO0 write window | s-22..s-9 | s-23..s-10 |
+| verification + margins (y±2, j±2) | clean | clean |
+
+Every line's write window moved by at most 1-3 steps, the same scatter as
+between two runs at one length. So the length of a transfer doesn't
+matter: the errors depend on the local data pattern, not on how long the
+bus has been busy (no droop or heating over a 26 us data phase). The
+256-byte settings are fine for 4 KB transfers. The harvest found 8 read
+and 479 write transfers (`h80.txt`, `w80.txt` there, 4096 bytes each).
 
 Sweep at the recommended 80 and 90 MHz settings, 100,000 PRBS reads and
 writes each of 64, 256, 1024 and 4096 bytes, `u1` and `u2` (details and

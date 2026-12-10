@@ -98,6 +98,7 @@ module alchitry_top (
     logic [8:0] rx_count;
     logic       ncs_idle;
     logic [7:0] dbg_op;             // DEBUG: last opcode the Au received
+    logic [3:0] dbg_phase;          // {write, read, address, command} now (LEDs)
 
     // ------------------------------------------- IDELAY reference clock
     // The IDELAYs in ospi_peripheral need an IDELAYCTRL with a 200 MHz
@@ -124,7 +125,7 @@ module alchitry_top (
         .rx_raddr(rx_raddr[7:0]), .rx_rdata(rx_rdata),
         .last_rd(last_rd), .last_wr(last_wr), .rx_count(rx_count),
         .ncs_idle(ncs_idle),
-        .dbg_op(dbg_op)
+        .dbg_op(dbg_op), .dbg_phase(dbg_phase)
     );
 
     // NCS high, filtered and synchronised (ncs_idle from ospi_peripheral;
@@ -240,13 +241,46 @@ module alchitry_top (
     end
 
     // ----------------------------------------------------------------- LEDs
-    // DEBUG: show the last received opcode instead of the status bits.
-    // Set to 0 to get the status LEDs back.
-    localparam bit LED_OPCODE = 0;
+    // LED_MODE: 0 = status bits (led_status), 1 = the last opcode received
+    // (debugging), 2 = the bus phases (led_phase, default).
+    localparam int LED_MODE = 2;
 
     logic [7:0] led_status;
+    logic [7:0] led_phase;
 
-    assign led = LED_OPCODE ? dbg_op : led_status;
+    assign led = LED_MODE == 1 ? dbg_op : LED_MODE == 2 ? led_phase : led_status;
+
+    // Bus phases. The phases are far too short to see (command 8 CLK
+    // cycles, ~0.1 us at 80 MHz; a 4 KB data phase ~26 us), so each one
+    // gets two LEDs, in the order write, read (dummy cycles + data),
+    // address (PRBS seed), command (opcode):
+    //   led[7:4]  stretched: on for PHASE_HOLD after the phase last occurred
+    //             ("it happens")
+    //   led[3:0]  the phase itself: brightness = share of the time spent in it
+    // dbg_phase comes from the SCK domain; the shortest phase (8 CLK cycles,
+    // 89 ns at 90 MHz) spans several clk periods, so the 2-FF synchroniser
+    // can't miss one. The sck -> clk set_max_delay in alchitry.xdc covers
+    // the path.
+    localparam int PHASE_HOLD = 3_000_000;  // clk cycles, 30 ms
+    (* ASYNC_REG = "TRUE" *) logic [3:0] phase_s1 = '0, phase_s2 = '0;
+    logic [21:0] phase_hold [4] = '{default: '0};
+    logic [3:0]  phase_seen;
+
+    always_ff @(posedge clk) begin
+        phase_s1 <= dbg_phase;
+        phase_s2 <= phase_s1;
+    end
+
+    for (genvar p = 0; p < 4; p++) begin : g_phase_led
+        always_ff @(posedge clk)
+            if (phase_s2[p])
+                phase_hold[p] <= 22'(PHASE_HOLD);
+            else if (phase_hold[p] != '0)
+                phase_hold[p] <= phase_hold[p] - 22'd1;
+        assign phase_seen[p] = phase_hold[p] != '0;
+    end
+
+    assign led_phase = {phase_seen, phase_s2};
 
     assign led_status = {
         ~ncs,           // 7: selected

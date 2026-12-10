@@ -190,7 +190,11 @@ module ospi_peripheral #(
     output logic [8:0] rx_count,        // bytes it put in the receive buffer (0..256)
     output logic       ncs_idle,        // NCS high, filtered and synchronised to clk
     // DEBUG: the last opcode as received (0xA5 until the first decode)
-    output logic [7:0] dbg_op = 8'hA5
+    output logic [7:0] dbg_op = 8'hA5,
+    // the phase of the transaction now: {write, read, address, command}, at
+    // most one set, all 0 while NCS is high. Combinational from the SCK
+    // domain and the NCS pin: for LEDs only, after a synchroniser
+    output wire  [3:0] dbg_phase
 );
 
     // 3: the opcode is decoded at f_8, the first dummy cycle (see above)
@@ -844,6 +848,16 @@ module ospi_peripheral #(
         if (!drive)
             oe_d = 8'h00;
     end
+
+    // ------------------------------------------------------ LED phases
+    // command: NCS low and the opcode not decoded yet (f_0 still has the
+    // previous transaction's phase, hence fresh); read includes the dummy
+    // cycles. After the last cycle CLK stops and phase keeps its value until
+    // NCS goes high (fresh): the transaction is still on until then.
+    assign dbg_phase[0] = !ncs && (fresh || phase == INSTR || phase == DECODE);
+    assign dbg_phase[1] = !fresh && phase == ADDR;
+    assign dbg_phase[2] = !fresh && (phase == DUMMY_CYC || phase == RD);
+    assign dbg_phase[3] = !fresh && phase == WR;
 
     assign dqs_oe_d = drive;
     assign dqs_a    = !fresh && phase == RD;

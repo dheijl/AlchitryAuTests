@@ -75,6 +75,22 @@ module tb;
     int errors = 0;
     int glitch_at = -1;                 // data cycle with an NCS glitch (-1: none)
 
+    // LED_MODE 2 (alchitry_top): led[3:0] = the bus phase now, led[7:4]
+    // stretched. Each phase must show up at some point, and the raw phase
+    // LEDs must be off while NCS is high, from 100 ns after it rose (the NCS
+    // filter, fresh, then the 2-FF synchroniser: ~50 ns)
+    logic [3:0] led_phase_seen = '0;
+    realtime ncs_rose = 0;
+    always @(posedge ncs)
+        ncs_rose = $realtime;
+    always @(posedge clk) begin
+        led_phase_seen <= led_phase_seen | led[3:0];
+        if (ncs && $realtime - ncs_rose > 100ns && led[3:0] != '0) begin
+            $error("%0t: phase LEDs %b with NCS high", $time, led[3:0]);
+            errors++;
+        end
+    end
+
     // a short high pulse on NCS just after a falling CLK edge
     task automatic ncs_glitch();
         fork
@@ -643,6 +659,10 @@ module tb;
         round(n, 8, 1'b1, 40, 64, 64);
         n++;
         glitch_at = -1;
+        if (led_phase_seen != 4'hf || led[7:4] != 4'hf) begin
+            $error("phase LEDs: seen %b, stretched %b (want 1111, 1111)", led_phase_seen, led[7:4]);
+            errors++;
+        end
         $display("done: %0d rounds, %0d errors", n, errors);
         $finish;
     end
