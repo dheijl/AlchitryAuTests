@@ -1,7 +1,8 @@
 # Octal SPI DTR between the Au and a NUCLEO-H723ZG
 
 The DTR (double transfer rate) follow-up to [`../nucleo_ospi`](../nucleo_ospi),
-which runs octal SDR reliably at 110 MHz (110 MB/s). Here the data moves on
+which runs octal SDR reliably at 100 MHz (100 MB/s; 110 MHz only with
+friendly data). Here the data moves on
 both CLK edges, so 8 lines carry 2 bytes per cycle. DQS (a read strobe from
 the Au) is optional. The NUCLEO-H723ZG runs the Nucleo_OSPI_DTR firmware
 (PlatformIO project next to Nucleo_OSPI).
@@ -25,6 +26,47 @@ like this does at 100+ MHz.
 
 Why DTR without DQS first, and DQS as an option: see "Why no DQS yet" in
 `../nucleo_ospi/README.md`.
+
+## Where it ended up (2026-12-10)
+
+The rest of this README is in the order things were tried, with results
+that later turned out wrong corrected where they stand. The outcome:
+
+- **80 MHz with DQS is the rate to use:** 160 MB/s on the bus, margin in
+  both directions (`y` ±2 and `j` ±2 clean), 20,000,000 random loop
+  transfers and 5,000,000 PRBS writes without an error, at any transfer
+  length up to 4 KB (`autocal.py` gives the same settings at 256 and at
+  4096 bytes: "Calibration with 4 KB transfers"). The settings for 75, 80
+  and 90 MHz: "Recommended settings per CLK rate".
+- **90 MHz works without margin:** it passes the same verification, but
+  only 3 `y` values are clean and IO0's write window is 2-3 taps wide.
+- **The clock runs continuously only with MDMA** (`u3,b2,x32,a2`: 32-byte
+  read requests, the CPU writes the head of each write and stays off the
+  bus during the data phase). The HAL's byte-by-byte FIFO access and the
+  32-bit CPU access (`u1`) both stall CLK between data cycles, which made
+  the early results look better than they were ("Correction: `u1` stalls
+  CLK too").
+- **Calibration is automatic:** `autocal.py` sets the read sampling (`y`,
+  the Nucleo's DQS delay) and the write sampling per line (the Au's input
+  delays `i`, `j`), harvests rare failing transfers and replays them,
+  verifies with long random runs and checks the margins ("Everything in
+  one run: `autocal.py`", "Calibrating from scratch"; "Checking a change
+  without recalibrating" after a change).
+- **The limits are the wiring and the STM32H72x:**
+  - crosstalk and ground bounce on the jumper wires (twisting GND with
+    IO3, CLK, IO1 and IO4 helped each time), and one DQS delay for all
+    lines: the Nucleo can't deskew reads per line, the Au's Artix-7 HR
+    banks have no output delay;
+  - DQS only works on 8 lines (errata ES0491 2.8.8, `l1 q1` reads come
+    back corrupted by the OCTOSPI: "4 KB loop buffer on hardware").
+- **Without DQS** (`q0`) the read window at 100 MHz was one `y` step wide:
+  usable for experiments only ("What this means in practice").
+- **The Au's LEDs** show the bus phases (command, address, read, write):
+  "LEDs" under "Design".
+
+Left open (none of it needed): `autocal.py --rates 75,90 --length 4096`;
+twisting GND with IO0 for more margin at 90 MHz; memory-mapped reads
+(the Au would need a real address phase).
 
 ## Wiring
 
@@ -200,6 +242,31 @@ Only `src/ospi_peripheral.sv` differs from `../nucleo_ospi` in substance;
   IDELAYCTRL with a 200 MHz reference clock: an MMCM in `alchitry_top.sv`
   (100 MHz x 10 / 5).
 - NCS handling (async preset, glitch filter) is unchanged.
+
+**LEDs (2026-12-10):** `LED_MODE` in `src/alchitry_top.sv` selects what
+the 8 LEDs show: 0 = the status bits (`led_status`: selected, last
+read/write, DRQ, buffers), 1 = the last opcode received, **2 = the bus
+phases (default)**. In mode 2, each phase has two LEDs:
+
+| phase   | stretched (on for 30 ms after it occurred) | live (brightness = share of time) |
+|---------|--------------------------------------------|-----------------------------------|
+| write   | `led[7]` | `led[3]` |
+| read (dummy cycles + data) | `led[6]` | `led[2]` |
+| address (PRBS seed, 32 SDR cycles) | `led[5]` | `led[1]` |
+| command (opcode, 8 cycles) | `led[4]` | `led[0]` |
+
+The phases themselves are far too short to see (command ~0.1 us at 80
+MHz, a 4 KB data phase ~26 us), hence the stretched LEDs; the live ones
+show the mix, e.g. a loop run lights read and write about equally, PRBS
+reads only light read, address and command, and a calibration's write
+sweep shows the status reads as a dim read LED. `ospi_peripheral`'s
+`dbg_phase` (combinational from the SCK domain and NCS) goes through a
+2-FF synchroniser in `alchitry_top`; the testbench checks that every
+phase shows up and that the live LEDs are off while NCS is high. Build:
+I/O timing unchanged (write su/hold 0.146/0.186 ns at 100 MHz, tco
+3.43..9.13 ns), sck_int 0.85 ns at 100 MHz (placement). On hardware
+(2026-12-10): `quicktest_u3.sh` 0 bad at 10/75/80/90 MHz, timing and
+transfers/s as before.
 
 ## Scripts
 
@@ -600,32 +667,7 @@ lines 20000..29999 **10000/10000**.
 Debug aid: `LED_OPCODE = 1` in `src/alchitry_top.sv` shows the last
 received opcode on the LEDs instead of the status bits (0xA5 before the
 first); it is 0 again. (Since 2026-12-10 that is `LED_MODE = 1`; see
-"LEDs" below.)
-
-**LEDs (2026-12-10):** `LED_MODE` in `src/alchitry_top.sv` selects what
-the 8 LEDs show: 0 = the status bits (`led_status`: selected, last
-read/write, DRQ, buffers), 1 = the last opcode received, **2 = the bus
-phases (default)**. In mode 2, each phase has two LEDs:
-
-| phase   | stretched (on for 30 ms after it occurred) | live (brightness = share of time) |
-|---------|--------------------------------------------|-----------------------------------|
-| write   | `led[7]` | `led[3]` |
-| read (dummy cycles + data) | `led[6]` | `led[2]` |
-| address (PRBS seed, 32 SDR cycles) | `led[5]` | `led[1]` |
-| command (opcode, 8 cycles) | `led[4]` | `led[0]` |
-
-The phases themselves are far too short to see (command ~0.1 us at 80
-MHz, a 4 KB data phase ~26 us), hence the stretched LEDs; the live ones
-show the mix, e.g. a loop run lights read and write about equally, PRBS
-reads only light read, address and command, and a calibration's write
-sweep shows the status reads as a dim read LED. `ospi_peripheral`'s
-`dbg_phase` (combinational from the SCK domain and NCS) goes through a
-2-FF synchroniser in `alchitry_top`; the testbench checks that every
-phase shows up and that the live LEDs are off while NCS is high. Build:
-I/O timing unchanged (write su/hold 0.146/0.186 ns at 100 MHz, tco
-3.43..9.13 ns), sck_int 0.85 ns at 100 MHz (placement). On hardware
-(2026-12-10): `quicktest_u3.sh` 0 bad at 10/75/80/90 MHz, timing and
-transfers/s as before.
+"LEDs" under "Design".)
 
 ### Random data (2026-12-06)
 
@@ -2136,7 +2178,9 @@ still pass at 80 MHz, writes only up to 60 MHz (see "PRBS tests and a
 continuously running clock"). With MDMA (`u2`, 2026-12-09, 32-byte read
 requests, `a2` CPU head on writes) both directions run continuously up
 to 90 MHz, and the recommended settings pass 1,000,000 loop
-transfers at 75/80/90 MHz with it; long runs not done yet. 90 MHz may
+transfers at 75/80/90 MHz with it; recalibrated with MDMA (2026-12-09)
+they pass 20,000,000 loop transfers and 5,000,000 writes per rate, and
+4 KB transfers need the same settings (2026-12-10). 90 MHz may
 or may not work depending on the wiring (1.8e-4 errors per transfer here,
 stalled clock). 100-110 MHz passes long runs with friendly data and fails
 with random data.

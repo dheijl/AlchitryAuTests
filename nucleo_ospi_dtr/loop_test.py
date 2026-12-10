@@ -104,6 +104,92 @@ Usage:
   ./loop_test.py --auto --harvest h_known.txt -n 20000000 -i f80,...   # calibrate, then verify
   ./loop_test.py --wauto --auto --cal-only -i f80,l8,q1,k1,y80,u1   # writes, then reads
 
+Options (what runs, in this order: --calibrate, --wauto or --wcalibrate,
+--pcalibrate, --auto, --hcalibrate, then the test run of -n transfers,
+which --cal-only leaves out):
+
+  Connection and Nucleo settings
+  --nucleo PORT       the Nucleo's ST-LINK serial port, e.g. /dev/ttyACM0
+                      (default auto: the only /dev/serial/by-id/ entry
+                      with STMicroelectronics_STLINK in its name)
+  -i, --init LIST     Nucleo settings to send first, comma separated, as
+                      for serial_test.py: f<MHz> l<lines> q<dqs> d<dummy>
+                      y<delay> k<tap> w<warmup> u<access> b<burst>
+                      x<read request> a<write tail>, and the Au's input
+                      delays i<tap> / i<tap>:<hex line mask> / j<CLK tap>,
+                      e.g. f80,l8,q1,k1,y62,u3,j16,i0:1. Without -i the
+                      Nucleo keeps its settings (they persist between runs)
+  --settle SECONDS    wait after -i before testing (default 1)
+
+  The test run
+  -n, --count N       transfers (default 10000; 0 = until Ctrl-C)
+  --mode MODE         loop (default): loop write + loop read back;
+                      read / write: PRBS in one direction only;
+                      loopprbs: loop transfers with the PRBS data (no
+                      address phase)
+  --length N          bytes per transfer, even, 2..4096 (default 256); also
+                      for the calibrations. --harvest / --wharvest files
+                      override it with their own length
+  --seed N            seed of the data, 0..4294967295 (default 1): the
+                      same seed and length give the same data per transfer
+  --only T            repeat transfer T of this seed on every iteration,
+                      to test one failing pattern (default 0 = off)
+  --dump              print the bytes read, written and read again (hex)
+                      after each error line
+  --max-errors N      stop after N bad transfers (default 100; 0 = never)
+  --save FILE         append the transfers that fail with a read error to
+                      FILE, for --harvest (modes loop, read, loopprbs);
+                      never read back
+
+  One-shot calibrations (each prints a map and sets the result)
+  --calibrate [N]     read window: N PRBS reads per y, y1..y128, sets y to
+                      the middle of the longest clean run (N default 1000;
+                      with --auto it is --auto's first step, default 5000)
+  --wcalibrate [N]    write window: N PRBS writes per skew s-31..s31 with a
+                      status read after each, sets per-line data taps and
+                      the CLK tap (N default 1000; --wauto: 10000)
+  --pcalibrate [N]    read window with 12 crafted buffers (crosstalk,
+                      isolated pulses, PRBS7 per line, switching, long
+                      runs) instead of PRBS: N reads of each per y
+                      (default 1000)
+  --pcontext CTX      with --pcalibrate: the real bytes around the IO1
+                      crosstalk failure (seed 1 transfer 4366010 byte 171)
+                      in random surroundings instead of the 12 buffers:
+                      L = +-L bytes, B:A = B before and A after, B:A:K =
+                      and byte 171+K inverted, B:A:K:M = only the lines in
+                      hex mask M flipped (default 0 = off)
+  --hcalibrate [N]    read window with the transfers of the --harvest
+                      files: N reads of each per y (default 100)
+  --harvest FILE      a --save file (or autocal's h<f>.txt) for
+                      --hcalibrate or --auto; can be given more than once.
+                      The only way harvest files are read
+  --cal-only          stop after the calibration(s), no test run
+
+  --auto: read y with harvesting (see above)
+  --auto              PRBS window, harvest at its edges, replay, repeat,
+                      then final replays; loop mode only. New failing
+                      transfers go to --save (default
+                      harvest_<date>_<time>.txt)
+  --auto-xfers N      random loop transfers per harvest run at most
+                      (default 2,000,000)
+  --auto-reads N      reads of each harvested transfer per y in the final
+                      replays (default 2000)
+  --auto-repeats R    final replays, for --auto and --wauto: a y or s only
+                      counts as clean when it is clean in all R (default 3)
+
+  --wauto: write taps with harvesting (see above)
+  --wauto             per-line PRBS write window, PRBS writes harvested at
+                      every line's edges, replayed, repeated, then final
+                      replays; sets and prints the taps
+  --wsave FILE        append its newly harvested write failures to FILE
+                      (default wharvest_<date>_<time>.txt); never read back
+  --wharvest FILE     a --wsave file (or autocal's w<f>.txt) to replay too;
+                      PRBS entries only, can be given more than once
+  --wauto-xfers N     PRBS writes per harvest run at most (default
+                      1,000,000)
+  --wauto-writes N    writes of each harvested transfer per s in the final
+                      replays (default 200)
+
 Things to know:
   - Needs the Au design with the loop opcodes (opcode + 0x10, see
     src/ospi_peripheral.sv) and Nucleo_OSPI_DTR with r<n>; --mode
@@ -111,7 +197,8 @@ Things to know:
     --wcalibrate (and i<n>, j<n> in -i) the input/CLK delay opcode and cw<n>;
     --wauto also cwh<n>.
   - -i takes the same settings as serial_test.py (f, l, q, d, y, k, w, u,
-    i, j; e has no effect here). Without -i the Nucleo keeps its current settings.
+    b, x, a, i, j; e has no effect here). Without -i the Nucleo keeps its
+    current settings.
   - --length must be even (2..4096), as for the Nucleo's other DTR transfers;
     loop transfers (--mode loop/loopprbs, --auto, --hcalibrate) too since
     the Au got a 4 KB loop buffer (2026-12-09; an older Au bitstream wraps
@@ -860,31 +947,38 @@ def wauto_calibrate(mcu, args, width, entries, info=None):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
+    ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0],
+                                 epilog="The modes, the calibrations and every option in more detail: the top of"
+                                        " loop_test.py.")
     ap.add_argument("--nucleo", metavar="PORT", default="auto",
-                    help="Nucleo ST-LINK VCP port (default: auto-detect)")
-    ap.add_argument("-n", "--count", type=int, default=10000,
+                    help="Nucleo ST-LINK serial port, e.g. /dev/ttyACM0 (default auto: the STLINK entry in /dev/serial/by-id)")
+    ap.add_argument("-n", "--count", metavar="N", type=int, default=10000,
                     help="transfers (default 10000; 0 = until Ctrl-C)")
-    ap.add_argument("--length", type=int, default=256,
-                    help=f"bytes per transfer, even, 2..{MAX_LEN} (default 256); loop transfers (--mode loop/loopprbs, --auto, --hcalibrate) at most {LOOP_MAX}")
-    ap.add_argument("--seed", type=int, default=1,
-                    help="seed for the data (default 1)")
+    ap.add_argument("--length", metavar="N", type=int, default=256,
+                    help=f"bytes per transfer, even, 2..{MAX_LEN} (default 256), also for the calibrations; loop transfers"
+                         f" (--mode loop/loopprbs, --auto, --hcalibrate) at most {LOOP_MAX}; harvest files set their own")
+    ap.add_argument("--seed", metavar="N", type=int, default=1,
+                    help="seed for the data, 0..4294967295 (default 1); same seed and length = same data per transfer")
     ap.add_argument("--only", metavar="T", type=int, default=0,
                     help="repeat transfer T (its data for this seed) on every iteration, to test one failing pattern (default 0 = off)")
     ap.add_argument("--dump", action="store_true",
                     help="print the bytes read, written and read again (hex) for each error")
-    ap.add_argument("--max-errors", type=int, default=100,
+    ap.add_argument("--max-errors", metavar="N", type=int, default=100,
                     help="stop after this many bad transfers (default 100; 0 = never)")
-    ap.add_argument("-i", "--init", metavar="SETTINGS",
-                    help="Nucleo settings to send first, as for serial_test.py, e.g. f100,l8,q1,y64")
-    ap.add_argument("--settle", type=float, default=1.0,
+    ap.add_argument("-i", "--init", metavar="LIST",
+                    help="Nucleo settings to send first, comma separated, as for serial_test.py (f l q d y k w u b x a,"
+                         " and the Au's taps i<n>[:<hexmask>] j<n>), e.g. f80,l8,q1,k1,y62,u3,j16,i0:1;"
+                         " without -i the Nucleo keeps its settings")
+    ap.add_argument("--settle", metavar="SECONDS", type=float, default=1.0,
                     help="seconds to wait after -i before testing (default 1)")
-    ap.add_argument("--mode", choices=MODES, default="loop",
-                    help="loop: write + read back (default); read / write: PRBS, one direction only; loopprbs: loop with the PRBS data (no address phase)")
+    ap.add_argument("--mode", metavar="MODE", choices=MODES, default="loop",
+                    help="loop: write + read back (default); read / write: PRBS, one direction only; loopprbs: loop with the PRBS data"
+                         " (no address phase)")
     ap.add_argument("--calibrate", metavar="N", type=int, nargs="?", const=1000,
-                    help="first calibrate y with N PRBS reads per y (default 1000)")
+                    help="first calibrate y with N PRBS reads per y, y1..y128 (default 1000; with --auto 5000)")
     ap.add_argument("--wcalibrate", metavar="N", type=int, nargs="?", const=1000,
-                    help="first calibrate the Au's write sampling with N PRBS writes per skew value (default 1000)")
+                    help="first calibrate the Au's write sampling per line with N PRBS writes per skew value s-31..s31"
+                         " (default 1000; with --wauto 10000)")
     ap.add_argument("--pcalibrate", metavar="N", type=int, nargs="?", const=1000,
                     help="calibrate y with N reads per y of 12 crafted buffers (crosstalk, isolated pulses, PRBS7 per line, switching, long runs), stored with loop writes; runs after --calibrate / --wcalibrate (default 1000)")
     ap.add_argument("--pcontext", metavar="CTX", default="0",
@@ -894,7 +988,8 @@ def main():
     ap.add_argument("--hcalibrate", metavar="N", type=int, nargs="?", const=100,
                     help="calibrate y with N reads per y of each transfer in the --harvest files, stored with loop writes; runs last (default 100)")
     ap.add_argument("--harvest", metavar="FILE", action="append", default=[],
-                    help="a file written by --save, replayed by --hcalibrate or --auto (may be given more than once; the only way harvest files are read)")
+                    help="a file written by --save (or autocal's h<f>.txt), replayed by --hcalibrate or --auto (may be given more than"
+                         " once; the only way harvest files are read)")
     ap.add_argument("--auto", action="store_true",
                     help="calibrate y automatically: PRBS window (--calibrate N reads per y, default 5000), harvest at its edges, replay, repeat at the new edges, then --auto-repeats final replays; new transfers go to --save FILE (default harvest_<date>_<time>.txt), only --harvest files are replayed too (none are picked up automatically). Loop mode only")
     ap.add_argument("--auto-xfers", metavar="N", type=int, default=2000000,
@@ -902,13 +997,14 @@ def main():
     ap.add_argument("--auto-reads", metavar="N", type=int, default=2000,
                     help="with --auto: reads per harvested transfer and y in the final replays (default 2000)")
     ap.add_argument("--auto-repeats", metavar="R", type=int, default=3,
-                    help="with --auto: final replays; y must be clean in all (default 3)")
+                    help="with --auto and --wauto: final replays; a y or s counts as clean only if clean in all R (default 3)")
     ap.add_argument("--wauto", action="store_true",
                     help="calibrate the Au's write taps automatically: per-line PRBS write window (--wcalibrate N writes per s, default 10000), PRBS writes harvested with every line just outside its window, replayed (cwh<n>), repeated at the new edges, then --auto-repeats final replays; each line gets the middle of what is clean in all. New transfers go to --wsave FILE (default wharvest_<date>_<time>.txt), only --wharvest files are replayed too. Runs after --calibrate, before --auto")
     ap.add_argument("--wsave", metavar="FILE",
                     help="with --wauto: append the newly harvested write failures to FILE (never read back)")
     ap.add_argument("--wharvest", metavar="FILE", action="append", default=[],
-                    help="with --wauto: a file written by --wsave, replayed too (may be given more than once; the only way write harvest files are read)")
+                    help="with --wauto: a file written by --wsave (or autocal's w<f>.txt), replayed too (may be given more than once;"
+                         " the only way write harvest files are read)")
     ap.add_argument("--wauto-xfers", metavar="N", type=int, default=1000000,
                     help="with --wauto: PRBS writes per harvest run at most (default 1000000)")
     ap.add_argument("--wauto-writes", metavar="N", type=int, default=200,

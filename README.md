@@ -96,3 +96,26 @@ BRAMs: 100 (col length: RAMB18 60 RAMB36 30)
 ---------------------------------------------------------------------------------
 
 ```
+
+## Octal SPI with the NUCLEO-H723ZG: where it ended up (2026-12-10)
+
+Summary of [nucleo_ospi](https://github.com/dheijl/AlchitryAuTests/tree/main/nucleo_ospi) (SDR) and [nucleo_ospi_dtr](https://github.com/dheijl/AlchitryAuTests/tree/main/nucleo_ospi_dtr) (DTR) with the [Nucleo_OSPI](https://github.com/dheijl/Nucleo_OSPI) and [Nucleo_OSPI_DTR](https://github.com/dheijl/Nucleo_OSPI_DTR) firmware. The details, measurements and settings are in those READMEs.
+
+- **SDR:** 100 MHz on 8 lines, clean (`s1 f100 l8 y80`), 100 MB/s.
+- **DTR with DQS:**
+  - 80 MHz runs with margin in both directions, 160 MB/s on the bus, at any transfer length up to 4 KB (autocal at 256 and at 4096 bytes gives the same settings).
+  - 90 MHz passes verification (20,000,000 loop transfers and 5,000,000 writes), but the IO0 write window is only 2-3 taps wide.
+  - The clock runs continuously in both directions, using MDMA (`u3,b2,x32,a2`: 32-byte read requests, the CPU writes the head of each write and stays off the bus during the data phase).
+- **Calibration:** `autocal.py` finds the read (`y`, the Nucleo's DQS delay) and write settings automatically, including per-line write deskew with the Au's input delays (`i`, `j`). It also harvests rare failing transfers and replays them, verifies the result with long random runs, and checks the margins.
+- **Limits found:**
+  - The wiring sets the speed limit: crosstalk, ground bounce (twisting GND with the worst lines helped), and one DQS delay for all lines with no per-line read deskew.
+  - The STM32H72x supports DQS only on 8 lines (errata ES0491 2.8.8): `l1 q1` reads come back corrupted, by the OCTOSPI itself.
+  - Neither the HAL's byte-by-byte FIFO access nor 32-bit CPU access keeps the clock running: it stalls between data cycles, which made the early DTR results look better than they were. Only MDMA keeps it running.
+- **Code:** the firmware is split into `lib/ospi_host` (the OCTOSPI driver: HAL/CMSIS only, no printing), `lib/au_ospi` (the Au's protocol) and the test code. `loop_test.py` and `autocal.py` document every option at the top of the script and in `--help`. The Au's LEDs show the bus phases (command, address, read, write).
+
+Left open (none of it needed):
+
+1. `autocal.py --rates 75,90 --length 4096`: whether 4 KB transfers change anything at 90 MHz, where the margin is thinnest.
+2. Twisting GND with IO0: it might widen the 90 MHz write window, as the earlier GND twists did for IO3, CLK, IO1 and IO4.
+3. Using `lib/ospi_host` in the SDR firmware (Nucleo_OSPI).
+4. Memory-mapped reads: the OCTOSPI could map the Au into the address space; a bigger change on both sides (the Au would need a real address phase).

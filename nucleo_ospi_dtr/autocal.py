@@ -53,6 +53,79 @@ Usage:
   ./autocal.py --rates 80 --access u1   # old CPU FIFO access, for comparison
   ./autocal.py --rates 80 --access u2   # MDMA with SR polling (the 2026-12-09 run)
 
+Options (step numbers as above; all counts are transfers, so with a larger
+--length each one moves more data: for 4096 bytes divide the run counts
+by 16 to keep the bytes and roughly the time of a 256-byte run, see the
+Au README "Calibration with 4 KB transfers"):
+
+  Where, what, how
+  --nucleo PORT       the Nucleo's ST-LINK serial port, e.g. /dev/ttyACM0
+                      (default auto: the only /dev/serial/by-id/ entry
+                      with STMicroelectronics_STLINK in its name)
+  --rates LIST        CLK rates in whole MHz, comma separated, e.g.
+                      75,80,90 (10..140, default 80). Done lowest first;
+                      the result is the highest that passed
+  --keep-going        calibrate every rate in --rates, also after one
+                      failed (default: stop at the first failure)
+  --access u1|u2|u3   how the Nucleo moves the data phase (see the top):
+                      u3 (default), u2 or u1
+  --length N          bytes per transfer, even, 2..4096 (default 256);
+                      used everywhere: calibration, harvesting,
+                      verification. The --harvest files must have the same
+                      length
+  --taps LIST         Au input delay taps to start from, in -i form, e.g.
+                      j17,i0 or j16,i0:1,i4:a (default: keep what the Au
+                      has). Step 2 sets them anyway; this only matters for
+                      step 1 and the 10 MHz check
+  --harvest FILE      bad read transfers from an earlier run
+                      (loop_test.py --save format: h_known.txt, or a run's
+                      h<f>.txt), replayed by every step 3 next to the
+                      newly harvested ones. Can be given more than once
+  --outdir DIR        where autocal.log, report.md, results.json and the
+                      harvest files go (default autocal_<date>_<time>)
+
+  Step 1: read window
+  --read-cal N        PRBS reads per y value in the read window sweep,
+                      y1..y128 (c<n>; default 5000)
+
+  Step 2: write taps (loop_test.py --wauto)
+  --write-cal N       PRBS writes per skew value s = data tap - CLK tap,
+                      s-31..s31, in the per-line write window sweep
+                      (cw<n>; default 10000)
+  --wauto-xfers N     PRBS writes per harvest run at most: each round runs
+                      random writes with every line just outside its
+                      window and collects the ones that fail (default
+                      1,000,000)
+  --wauto-writes N    in the final replays: writes of each harvested
+                      transfer per s value (default 200)
+
+  Step 3: read y (loop_test.py --auto)
+  --auto-xfers N      random loop transfers per harvest run at most, at a
+                      y just outside the window edge (default 2,000,000)
+  --auto-reads N      in the final replays: reads of each harvested
+                      transfer per y value (default 2000). The replays'
+                      time grows with this times the number of harvested
+                      transfers times --length
+  --auto-repeats R    number of final replays, in step 2 and in step 3: a
+                      y (step 3) or s (step 2) only counts as clean when it
+                      is clean in all R (default 3)
+  --pick-xfers N      random loop transfers per candidate y, only when no
+                      y was clean for every harvested transfer (default
+                      5,000,000)
+
+  Step 4
+  --y-moved N         redo steps 2 and 3 once when the final y differs
+                      more than N from step 1's (default 6)
+
+  Step 5: verification (decides pass / fail) and margins (reported only)
+  --verify-loop N     random loop transfers at the final settings
+                      (default 20,000,000); must be clean
+  --verify-write N    PRBS writes at the final settings (default
+                      5,000,000); must be clean
+  --margin-xfers N    transfers per margin run, at y-2, y+2 (loop) and
+                      j-2, j+2 (PRBS writes); 0 = no margin runs
+                      (default 1,000,000)
+
 Needs the same firmware and Au design as loop_test.py --wauto / --auto. The
 Au's taps are only changed by the calibration (and --taps); the Nucleo's
 settings are set per rate. Ctrl-C stops the current step; a second one quits.
@@ -398,39 +471,55 @@ def report(results, best, out, a):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
+    ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0],
+                                 epilog="The steps and every option in more detail: the top of autocal.py.")
     ap.add_argument("--nucleo", metavar="PORT", default="auto",
-                    help="Nucleo ST-LINK VCP port (default: auto-detect)")
-    ap.add_argument("--rates", default="80",
-                    help="CLK rates in MHz, comma separated (default 80); tried lowest first")
+                    help="Nucleo ST-LINK serial port, e.g. /dev/ttyACM0 (default auto: the STLINK entry in /dev/serial/by-id)")
+    ap.add_argument("--rates", metavar="LIST", default="80",
+                    help="CLK rates in whole MHz, comma separated, 10..140 (default 80); done lowest first,"
+                         " the result is the highest that passed")
     ap.add_argument("--keep-going", action="store_true",
-                    help="try every rate, also after one failed")
+                    help="calibrate every rate, also after one failed (default: stop at the first failure)")
     ap.add_argument("--harvest", metavar="FILE", action="append", default=[],
                     help="read transfers known to be bad (loop_test.py --save format, e.g. h_known.txt"
                          " or an earlier run's h<f>.txt), replayed by every --auto step;"
                          " may be given more than once")
-    ap.add_argument("--taps", default="",
-                    help="Au taps to start from, -i form (e.g. j17,i0); default: leave them")
+    ap.add_argument("--taps", metavar="LIST", default="",
+                    help="Au input delay taps to start from, -i form (e.g. j17,i0 or j16,i0:1,i4:a);"
+                         " default: keep what the Au has. Step 2 sets them anyway")
     ap.add_argument("--access", choices=sorted(ACCESS), default="u3",
                     help="FIFO access: u3 = MDMA with " + ACCESS["u3"] + " (default, continuous CLK, CPU quiet),"
                          " u2 = the same with SR polling (the 2026-12-09 run; ~2 %% stalls at 90 MHz),"
                          " u1 = 32-bit CPU access (the 2026-12-08 runs)")
-    ap.add_argument("--outdir", help="directory for log, report and harvest files (default autocal_<date>_<time>)")
-    ap.add_argument("--length", type=int, default=256, help="bytes per transfer, even, 2..4096 (default 256; above 256 needs the Au's 4 KB loop buffer, 2026-12-09)")
-    ap.add_argument("--read-cal", type=int, default=5000, help="PRBS reads per y (default 5000)")
-    ap.add_argument("--write-cal", type=int, default=10000, help="PRBS writes per s (default 10000)")
-    ap.add_argument("--auto-xfers", type=int, default=2000000, help="as loop_test.py (default 2000000)")
-    ap.add_argument("--auto-reads", type=int, default=2000, help="as loop_test.py (default 2000)")
-    ap.add_argument("--auto-repeats", type=int, default=3, help="as loop_test.py (default 3)")
-    ap.add_argument("--wauto-xfers", type=int, default=1000000, help="as loop_test.py (default 1000000)")
-    ap.add_argument("--wauto-writes", type=int, default=200, help="as loop_test.py (default 200)")
-    ap.add_argument("--pick-xfers", type=int, default=5000000,
-                    help="random loop transfers per candidate y when no y is clean (default 5000000)")
-    ap.add_argument("--y-moved", type=int, default=6,
-                    help="redo the write taps once if y moved more than this (default 6)")
-    ap.add_argument("--verify-loop", type=int, default=20000000, help="verification loop transfers (default 20000000)")
-    ap.add_argument("--verify-write", type=int, default=5000000, help="verification PRBS writes (default 5000000)")
-    ap.add_argument("--margin-xfers", type=int, default=1000000, help="transfers per margin run, 0 = none (default 1000000)")
+    ap.add_argument("--outdir", metavar="DIR", help="directory for log, report and harvest files (default autocal_<date>_<time>)")
+    ap.add_argument("--length", metavar="N", type=int, default=256,
+                    help="bytes per transfer, even, 2..4096 (default 256; above 256 needs the Au's 4 KB loop buffer,"
+                         " 2026-12-09). The counts below are transfers: at 4096 divide them by 16 for the same bytes")
+    ap.add_argument("--read-cal", metavar="N", type=int, default=5000,
+                    help="step 1: PRBS reads per y value in the read window sweep y1..y128 (default 5000)")
+    ap.add_argument("--write-cal", metavar="N", type=int, default=10000,
+                    help="step 2: PRBS writes per skew value s-31..s31 in the per-line write window sweep (default 10000)")
+    ap.add_argument("--auto-xfers", metavar="N", type=int, default=2000000,
+                    help="step 3: random loop transfers per read harvest run at most (default 2000000)")
+    ap.add_argument("--auto-reads", metavar="N", type=int, default=2000,
+                    help="step 3: reads of each harvested transfer per y in the final replays (default 2000)")
+    ap.add_argument("--auto-repeats", metavar="R", type=int, default=3,
+                    help="steps 2 and 3: final replays; a y or s counts as clean only if clean in all R (default 3)")
+    ap.add_argument("--wauto-xfers", metavar="N", type=int, default=1000000,
+                    help="step 2: PRBS writes per write harvest run at most (default 1000000)")
+    ap.add_argument("--wauto-writes", metavar="N", type=int, default=200,
+                    help="step 2: writes of each harvested transfer per s in the final replays (default 200)")
+    ap.add_argument("--pick-xfers", metavar="N", type=int, default=5000000,
+                    help="step 3: random loop transfers per candidate y, only when no y is clean (default 5000000)")
+    ap.add_argument("--y-moved", metavar="N", type=int, default=6,
+                    help="step 4: redo steps 2 and 3 once if the final y differs more than N from step 1's (default 6)")
+    ap.add_argument("--verify-loop", metavar="N", type=int, default=20000000,
+                    help="step 5: random loop transfers at the final settings, must be clean (default 20000000)")
+    ap.add_argument("--verify-write", metavar="N", type=int, default=5000000,
+                    help="step 5: PRBS writes at the final settings, must be clean (default 5000000)")
+    ap.add_argument("--margin-xfers", metavar="N", type=int, default=1000000,
+                    help="step 5: transfers per margin run at y-2, y+2 (loop) and j-2, j+2 (PRBS writes),"
+                         " reported only; 0 = none (default 1000000)")
     a = ap.parse_args()
     global ACCESS_NOW
     ACCESS_NOW = ACCESS[a.access]
