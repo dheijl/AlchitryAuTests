@@ -1004,8 +1004,15 @@ settings, no recalibration):**
   have bits 7, 6, 1, 0 set (cycles 2 and 3 of each byte read as 0). 1 line
   was only ever brought up with `q0` (2026-12-05), DQS on 8 lines; the
   simulation passes `l1` with DQS, so this is on the Nucleo side or the
-  wiring of single-line DQS reads. Not investigated (`l1 q1` isn't used
-  for anything); `l4 q1` and `l8 q1` work.
+  wiring of single-line DQS reads. `l4 q1` and `l8 q1` work.
+  **Explained 2026-12-10: an STM32H72x erratum** (ES0491 2.8.8, "Single-,
+  dual- and quad-SPI modes not functional with DQS input enabled", no fix,
+  no workaround). PRBS read dumps at 10 MHz: byte k holds the bits of CLK
+  cycle 4k+3 in bits 7..6 and of cycle 4k+4 in bits 1..0, bits 5..2 are 0,
+  and every bit kept is correct, so the Au and the wiring are fine. Use DQS
+  with `l8` only (`l4 q1` worked, but isn't supported by ST). Details, and
+  the related 2.8.9 (extra bytes after short DQS reads, now flushed by the
+  firmware), in the Nucleo_OSPI_DTR README, "DQS errata".
 
 Sweep at the recommended 80 and 90 MHz settings, 100,000 PRBS reads and
 writes each of 64, 256, 1024 and 4096 bytes, `u1` and `u2` (details and

@@ -1,0 +1,54 @@
+== p0 read
+Nucleo setup: f80 l8 q1 k1 y62 u3 b2 x32 a2 j16 i0:1 i4:a i17:4 i10:10 i7:a0 i21:40 p0
+Nucleo CLK: requested 80 MHz, kernel clock 160.000 MHz / 2 = 80.000 MHz
+Nucleo Bus: 8 line(s) DTR, 8 dummy cycles, DQS on, delay block y62 k1 (tap 1, unit 61, not calibrated), warmup 196 bytes, write fox, fill MDMA, quiet wait (burst SRAM+DR, read request 32 bytes, write tail CPU head, direct off)
+Nucleo LOOP: 100000 transfers of 4096 bytes, seed 1, 8 line(s), mode PRBS read
+13340/100000 transfers, 0 bad, 13,340/s, 54.64 MB/s  26678/100000 transfers, 0 bad, 13,339/s, 54.64 MB/s  40012/100000 transfers, 0 bad, 13,337/s, 54.63 MB/s  53346/100000 transfers, 0 bad, 13,336/s, 54.63 MB/s  66679/100000 transfers, 0 bad, 13,336/s, 54.62 MB/s  80012/100000 transfers, 0 bad, 13,335/s, 54.62 MB/s  93345/100000 transfers, 0 bad, 13,335/s, 54.62 MB/s  Nucleo TIME: write none; read 100000 ideal 25800 ns, excess min/avg/max 832/1052/1647 ns          
+Nucleo STEPS: avg per transfer, ns: total 74965 = fill 0 + clear 4718 + bus 36440 + check 33520 + status 0 + other 285; bus = command etc. 1083; read pre 692 phase 26852 post 7809 direct 0/100000          
+100000/100000 transfers, 0 bad, 13,303/s, 54.49 MB/s  
+100000/100000 transfers OK, 409,600,000 bytes read in 7.5 s
+== p0 write
+Nucleo setup: f80 l8 q1 k1 y62 u3 b2 x32 a2 j16 i0:1 i4:a i17:4 i10:10 i7:a0 i21:40 p0
+Nucleo CLK: requested 80 MHz, kernel clock 160.000 MHz / 2 = 80.000 MHz
+Nucleo Bus: 8 line(s) DTR, 8 dummy cycles, DQS on, delay block y62 k1 (tap 1, unit 61, not calibrated), warmup 196 bytes, write fox, fill MDMA, quiet wait (burst SRAM+DR, read request 32 bytes, write tail CPU head, direct off)
+Nucleo LOOP: 100000 transfers of 4096 bytes, seed 1, 8 line(s), mode PRBS write
+13298/100000 transfers, 0 bad, 13,298/s, 54.47 MB/s  26602/100000 transfers, 0 bad, 13,301/s, 54.48 MB/s  39909/100000 transfers, 0 bad, 13,303/s, 54.49 MB/s  53221/100000 transfers, 0 bad, 13,305/s, 54.50 MB/s  66524/100000 transfers, 0 bad, 13,305/s, 54.50 MB/s  79837/100000 transfers, 0 bad, 13,306/s, 54.50 MB/s  93148/100000 transfers, 0 bad, 13,307/s, 54.50 MB/s  Nucleo TIME: write 100000 ideal 25710 ns, excess min/avg/max 600/701/834 ns; read none          
+Nucleo STEPS: avg per transfer, ns: total 75114 = fill 31598 + clear 0 + bus 40865 + check 0 + status 2376 + other 272; bus = command etc. 1041; write pre 13221 phase 26412 post 183 direct 0/100000          
+100000/100000 transfers, 0 bad, 13,275/s, 54.37 MB/s  
+100000/100000 transfers OK, 409,600,000 bytes written in 7.5 s
+== p0 loop
+Nucleo setup: f80 l8 q1 k1 y62 u3 b2 x32 a2 j16 i0:1 i4:a i17:4 i10:10 i7:a0 i21:40 p0
+Nucleo CLK: requested 80 MHz, kernel clock 160.000 MHz / 2 = 80.000 MHz
+Nucleo Bus: 8 line(s) DTR, 8 dummy cycles, DQS on, delay block y62 k1 (tap 1, unit 61, not calibrated), warmup 196 bytes, write fox, fill MDMA, quiet wait (burst SRAM+DR, read request 32 bytes, write tail CPU head, direct off)
+Nucleo LOOP: 100000 transfers of 4096 bytes, seed 1, 8 line(s), mode loop
+10027/100000 transfers, 0 bad, 10,027/s, 82.14 MB/s  20055/100000 transfers, 0 bad, 10,028/s, 82.15 MB/s  30083/100000 transfers, 0 bad, 10,028/s, 82.15 MB/s  40111/100000 transfers, 0 bad, 10,028/s, 82.15 MB/s  50139/100000 transfers, 0 bad, 10,028/s, 82.15 MB/s  60167/100000 transfers, 0 bad, 10,028/s, 82.15 MB/s  70194/100000 transfers, 0 bad, 10,028/s, 82.15 MB/s  80221/100000 transfers, 0 bad, 10,028/s, 82.15 MB/s  90249/100000 transfers, 0 bad, 10,028/s, 82.15 MB/s  Nucleo TIME: write 100000 ideal 25710 ns, excess min/avg/max 220/296/523 ns; read 100000 ideal 25800 ns, excess min/avg/max 414/641/1210 ns          
+Nucleo STEPS: avg per transfer, ns: total 99698 = fill 11252 + clear 0 + bus 82180 + check 6138 + status 0 + other 125; bus = command etc. 7790; write pre 13250 phase 26007 post 183 direct 0/100000; read pre 692 phase 26441 post 7809 direct 0/100000          
+100000/100000 transfers, 0 bad, 9,996/s, 81.89 MB/s  
+100000/100000 transfers OK, 409,600,000 bytes each way in 10.0 s
+== p1 read
+Nucleo setup: f80 l8 q1 k1 y62 u3 b2 x32 a2 j16 i0:1 i4:a i17:4 i10:10 i7:a0 i21:40 p1
+Nucleo CLK: requested 80 MHz, kernel clock 160.000 MHz / 2 = 80.000 MHz
+Nucleo Bus: 8 line(s) DTR, 8 dummy cycles, DQS on, delay block y62 k1 (tap 1, unit 61, not calibrated), warmup 196 bytes, write fox, fill MDMA, quiet wait (burst SRAM+DR, read request 32 bytes, write tail CPU head, direct on)
+Nucleo LOOP: 100000 transfers of 4096 bytes, seed 1, 8 line(s), mode PRBS read
+13348/100000 transfers, 0 bad, 13,348/s, 54.67 MB/s  26703/100000 transfers, 0 bad, 13,352/s, 54.69 MB/s  40059/100000 transfers, 0 bad, 13,353/s, 54.69 MB/s  53414/100000 transfers, 0 bad, 13,354/s, 54.70 MB/s  66769/100000 transfers, 0 bad, 13,354/s, 54.70 MB/s  80125/100000 transfers, 0 bad, 13,354/s, 54.70 MB/s  93480/100000 transfers, 0 bad, 13,354/s, 54.70 MB/s  Nucleo TIME: write none; read 100000 ideal 25800 ns, excess min/avg/max 796/1063/1441 ns          
+Nucleo STEPS: avg per transfer, ns: total 74850 = fill 0 + clear 4718 + bus 34103 + check 35741 + status 0 + other 283; bus = command etc. 1083; read pre 4056 phase 26863 post 2098 direct 100000/100000          
+100000/100000 transfers, 0 bad, 13,321/s, 54.56 MB/s  
+100000/100000 transfers OK, 409,600,000 bytes read in 7.5 s
+== p1 write
+Nucleo setup: f80 l8 q1 k1 y62 u3 b2 x32 a2 j16 i0:1 i4:a i17:4 i10:10 i7:a0 i21:40 p1
+Nucleo CLK: requested 80 MHz, kernel clock 160.000 MHz / 2 = 80.000 MHz
+Nucleo Bus: 8 line(s) DTR, 8 dummy cycles, DQS on, delay block y62 k1 (tap 1, unit 61, not calibrated), warmup 196 bytes, write fox, fill MDMA, quiet wait (burst SRAM+DR, read request 32 bytes, write tail CPU head, direct on)
+Nucleo LOOP: 100000 transfers of 4096 bytes, seed 1, 8 line(s), mode PRBS write
+14845/100000 transfers, 0 bad, 14,845/s, 60.81 MB/s  29695/100000 transfers, 0 bad, 14,848/s, 60.82 MB/s  44544/100000 transfers, 0 bad, 14,848/s, 60.82 MB/s  59393/100000 transfers, 0 bad, 14,848/s, 60.82 MB/s  74243/100000 transfers, 0 bad, 14,849/s, 60.82 MB/s  89092/100000 transfers, 0 bad, 14,849/s, 60.82 MB/s  Nucleo TIME: write 100000 ideal 25710 ns, excess min/avg/max 2183/2270/2556 ns; read none          
+Nucleo STEPS: avg per transfer, ns: total 67316 = fill 31574 + clear 0 + bus 33105 + check 0 + status 2363 + other 270; bus = command etc. 1041; write pre 3896 phase 27981 post 183 direct 100000/100000          
+100000/100000 transfers, 0 bad, 14,802/s, 60.63 MB/s  
+100000/100000 transfers OK, 409,600,000 bytes written in 6.8 s
+== p1 loop
+Nucleo setup: f80 l8 q1 k1 y62 u3 b2 x32 a2 j16 i0:1 i4:a i17:4 i10:10 i7:a0 i21:40 p1
+Nucleo CLK: requested 80 MHz, kernel clock 160.000 MHz / 2 = 80.000 MHz
+Nucleo Bus: 8 line(s) DTR, 8 dummy cycles, DQS on, delay block y62 k1 (tap 1, unit 61, not calibrated), warmup 196 bytes, write fox, fill MDMA, quiet wait (burst SRAM+DR, read request 32 bytes, write tail CPU head, direct on)
+Nucleo LOOP: 100000 transfers of 4096 bytes, seed 1, 8 line(s), mode loop
+10928/100000 transfers, 0 bad, 10,928/s, 89.52 MB/s  21867/100000 transfers, 0 bad, 10,934/s, 89.57 MB/s  32805/100000 transfers, 0 bad, 10,935/s, 89.58 MB/s  43743/100000 transfers, 0 bad, 10,936/s, 89.59 MB/s  54681/100000 transfers, 0 bad, 10,936/s, 89.59 MB/s  65620/100000 transfers, 0 bad, 10,937/s, 89.59 MB/s  76558/100000 transfers, 0 bad, 10,937/s, 89.59 MB/s  87496/100000 transfers, 0 bad, 10,937/s, 89.60 MB/s  98434/100000 transfers, 0 bad, 10,937/s, 89.60 MB/s  Nucleo TIME: write 100000 ideal 25710 ns, excess min/avg/max 1794/1870/2218 ns; read 100000 ideal 25800 ns, excess min/avg/max 392/596/978 ns          
+Nucleo STEPS: avg per transfer, ns: total 91398 = fill 11252 + clear 0 + bus 72010 + check 8005 + status 0 + other 125; bus = command etc. 7785; write pre 3896 phase 27581 post 183 direct 100000/100000; read pre 4056 phase 26396 post 2105 direct 100000/100000          
+100000/100000 transfers, 0 bad, 10,902/s, 89.31 MB/s  
+100000/100000 transfers OK, 409,600,000 bytes each way in 9.2 s

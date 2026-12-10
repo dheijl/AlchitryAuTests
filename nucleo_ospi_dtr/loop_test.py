@@ -403,11 +403,12 @@ def run_transfers(mcu, count, max_errors, nbytes, width, on_err=None, quiet=Fals
             elif line.startswith(("GOT:", "WANT:", "AGAIN:", "SEED:")):
                 if not quiet:
                     print("   " + line)
-            elif line.startswith(("FIFO:", "TIME:", "STEPS:")):
+            elif line.startswith(("FIFO:", "TIME:", "STEPS:", "LEFTOVER:")):
                 # u1/u2 stall indicators: data phases (events) with the FIFO
                 # seen empty on a write / full on a read; u2/u3 data phase
                 # timing (excess over the ideal bus time); STEPS: where the
-                # CPU time per transfer goes
+                # CPU time per transfer goes; LEFTOVER: reads that left extra
+                # bytes in the OCTOSPI FIFO (ES0491 2.8.9), flushed
                 if not quiet:
                     print("\rNucleo " + line + " " * 10)
             elif line.startswith("END "):
