@@ -22,6 +22,7 @@ Usage:
   ./serial_test.py -n 200 --start 25200 -i f110,l8,q1,y60  # lines 25200..25399
   ./serial_test.py -n 10000 --random --length 196 -i f110,l8,q1,y52  # random data
   ./serial_test.py -n 1000 --random --length 196 -i f110,l8,q1,y52,e1  # random writes too
+  ./serial_test.py -n 100 -i f100,s2,q0,l8,k2,y68,j0,i15   # SDR data, sample shift
 
 Things to know:
   - Lines are at most 196 bytes, the size of the Nucleo's transfers. The

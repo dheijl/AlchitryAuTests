@@ -79,7 +79,9 @@ that later turned out wrong corrected where they stand. The outcome:
   "LEDs" under "Design".
 - **SDR data too** (2026-12-11): the same design and firmware also do
   SDR (`s2`: with the Nucleo's sample shift, `k2`), clean up to 140 MHz,
-  the OCTOSPI's SDR rating (140 MB/s on the bus, below DTR at 90 MHz).
+  the OCTOSPI's SDR rating (140 MB/s on the bus, below DTR at 90 MHz):
+  full counts and all margins clean at 140 MHz, 41 clean `y` values,
+  narrowest write window IO1 24 taps.
   Without the sample shift (`s1`) nothing works at 80 MHz. "SDR data" and
   "SDR on hardware" under "Transaction format".
 
@@ -273,19 +275,22 @@ IO0, IO7, IO5), MDMA `u3,b2,x32,a2`, 8 lines, 256-byte transfers.
 | 110 MHz | autocal_20261211_165546   | reduced | 2   | y41..y128                 | y84  | `j0,i15`                      | 40.6      |
 | 120 MHz | autocal_20261211_165546   | reduced | 2   | y56..y128                 | y92  | `j0,i15`                      | 42.1      |
 | 130 MHz | autocal_20261211_165546   | reduced | 2   | y66..y128                 | y97  | `j0,i15`                      | 43.2      |
-| 140 MHz | autocal_20261211_170828   | reduced | 2   | y83..y128                 | y105 | `j0,i13:89,i12:2,i15:54,i14:20` | 44.2    |
+| 140 MHz | autocal_20261211_171304   | full    | 2   | y83..y123                 | y103 | `j0,i13:89,i11:2,i15:54,i14:20` | 44.3    |
 
   Full counts: 20,000,000 loop transfers and 5,000,000 PRBS writes, then
   `y` ±2 and `j` +2 margins (all clean). Reduced: 2,000,000 and 500,000,
   no margins (the "Quick recalibration" counts plus `--auto-reads 200`).
-  All 0 bad. The 100 MHz run was stopped after 100 MHz, so it has no
+  All 0 bad. 140 MHz first passed with reduced counts too
+  (autocal_20261211_170828: y83..y128, y105, IO1 `i12`); the full-count
+  run's harvested replays found the window's late edge (y124) and IO1's
+  write edge at `s23`. The 100 MHz run was stopped after 100 MHz, so it has no
   `report.md`; its result is in `autocal.log`. Loop MB/s is the 256-byte
   loop rate (write + read): DTR at 90 MHz does 47.1, so at this length
   the per-transfer overhead hides most of the bus rate.
 
   `-i` settings (add `u3,b2,x32,a2`):
   `f100,s2,q0,l8,k2,y68,j0,i15`, `f120,s2,q0,l8,k2,y92,j0,i15`,
-  `f140,s2,q0,l8,k2,y105,j0,i13:89,i12:2,i15:54,i14:20`.
+  `f140,s2,q0,l8,k2,y103,j0,i13:89,i11:2,i15:54,i14:20`.
 
 - **Reads:** the window's early edge moves up about 15-20 `y` per 10 MHz
   at `k2`; its late edge is beyond `y128` from 110 MHz on, so there is
@@ -295,7 +300,7 @@ IO0, IO7, IO5), MDMA `u3,b2,x32,a2`, 8 lines, 256-byte transfers.
 - **Writes:** in SDR the Au samples half a period after the Nucleo
   changes the data, so up to 130 MHz every line is clean over the whole
   `s0..s31`. At 140 MHz the first real edges show, at the late end: IO1
-  `s0..s24`, IO0 and IO3 `s0..s26`, IO7 `s0..s27`, IO5 `s0..s29`, the
+  `s0..s23`, IO0 and IO3 `s0..s26`, IO7 `s0..s27`, IO5 `s0..s29`, the
   others `s0..s31`.
 - **Two calibration fixes were needed for SDR**, both about the CLK tap
   `j` (`s < 0`). It delays the Au's read data as well, and without DQS
@@ -416,14 +421,22 @@ transfers/s as before.
 | `./loop_test.py --calibrate --wcalibrate --cal-only -i f70,l8,q1,k1,u1` | calibrate reads (`y`), then writes (the Au's data/CLK input delays)                                           |
 | `./loop_test.py --only 4366010 -n 1000 -i ...`                          | replay one transfer on every iteration (firmware `o<n>`)                                                      |
 | `./loop_test.py --pcalibrate 10000 --cal-only -i ...`                   | read calibration with crafted buffers; `--pcontext` reads real context around a known failure                 |
+| `./autocal.py --rates 75,80,90`                                         | everything: reads, per-line writes, harvesting, verification, margins (see "Everything in one run")           |
+| `./autocal.py --data sdr-shift --k 2 --rates 100,140`                   | the same for SDR data with the sample shift (`--k`: delay block tap, more `y` range)                          |
+| `./quicktest_u3.sh` (`_u2`, `quicktest.sh`)                             | DTR check at 10/75/80/90 MHz with the recommended settings                                                    |
+| `./quicktest_sdr.sh`                                                    | SDR bring-up at 10 MHz: 1, 4, 8 lines, `s1` and `s2`, loop / PRBS read / PRBS write                           |
+| `./quicktest_sdr_rates.sh`                                              | SDR check at 100/120/140 MHz with the recommended `s2` settings, then back to DTR                             |
 
 `serial_test.py -i` takes the Nucleo_OSPI_DTR settings: `f<MHz>`, `l<n>`,
 `q<n>` (DQS), `y<n>` and `k<n>` (delay block unit and tap), `d<n>`,
 `w<n>` (warmup read length, see below), `e<n>` (write data), `u<n>` (`u1`: 32-bit
 FIFO access by the CPU, fewer CLK stalls than `u0` but not none; `u2`/`u3`:
 MDMA, see "Correction: `u1` stalls CLK too"), `b<n>` (MDMA bursts), `i<n>` (the Au's input delay tap
-on all data lines, 0..31) and `j<n>` (its CLK input delay tap, 0..31); the positional form is `f,l` (`-i 50,8`). There is no `s<n>`: DTR needs the
-sample shift off.
+on all data lines, 0..31) and `j<n>` (its CLK input delay tap, 0..31); the positional form is `f,l` (`-i 50,8`). `s<n>` is the data
+mode: `s0` DTR, `s1` SDR, `s2` SDR with the sample shift (since
+2026-12-11, "SDR data"; DTR needs the sample shift off). The Nucleo keeps
+every setting until it resets, `s<n>` too: after SDR runs (`autocal.py
+--data sdr-shift` leaves it in SDR) put `s0` in `-i` for DTR.
 
 Each test line starts with its 6-digit number, so `--start <n>` (number
 of the first line) selects the data: `--start 25200` gives the IO1 pattern
@@ -2410,6 +2423,18 @@ Before the IO0/IO7 twist (2026-12-09):
   1.7e-5). Works, without margin.
 
 `quicktest_u3.sh` / `quicktest_u2.sh` use the new settings.
+
+SDR data (`s2`, sample shift; 2026-12-11, "SDR on hardware"; `u3`,
+current wiring). `quicktest_sdr_rates.sh` runs these three:
+
+- **100 MHz: `-i f100,s2,q0,l8,k2,y68,u3,b2,x32,a2,j0,i15`**, full
+  counts, 100 clean `y` values (`y19..y118`), every write line clean
+  over `s0..s31`, all margins clean.
+- **120 MHz: `-i f120,s2,q0,l8,k2,y92,u3,b2,x32,a2,j0,i15`**, reduced
+  counts, `y56..y128` (late edge beyond the sweep).
+- **140 MHz: `-i f140,s2,q0,l8,k2,y103,u3,b2,x32,a2,j0,i13:89,i11:2,i15:54,i14:20`**,
+  full counts, 41 clean `y` values (`y83..y123`), narrowest write window
+  24 taps (IO1), all margins clean.
 
 Before that, with `u1` (2026-12-08, "Second run: IO1 and IO4 twisted with
 GND"; not a continuous clock: reads stall a lot, writes a little):

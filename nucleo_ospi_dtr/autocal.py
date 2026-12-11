@@ -52,6 +52,7 @@ Usage:
   ./autocal.py --rates 75,80 --harvest h_known.txt   # with known bad transfers
   ./autocal.py --rates 80 --access u1   # old CPU FIFO access, for comparison
   ./autocal.py --rates 80 --access u2   # MDMA with SR polling (the 2026-12-09 run)
+  ./autocal.py --data sdr-shift --k 2 --rates 100,120,140 --keep-going   # SDR data
 
 Options (step numbers as above; all counts are transfers, so with a larger
 --length each one moves more data: for 4096 bytes divide the run counts

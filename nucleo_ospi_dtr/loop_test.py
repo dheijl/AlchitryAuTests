@@ -103,6 +103,12 @@ Usage:
   ./loop_test.py --hcalibrate 100 --harvest h80.txt --cal-only -i f80,...
   ./loop_test.py --auto --harvest h_known.txt -n 20000000 -i f80,...   # calibrate, then verify
   ./loop_test.py --wauto --auto --cal-only -i f80,l8,q1,k1,y80,u1   # writes, then reads
+  ./loop_test.py -n 1000000 -i f90,s0,l8,q1,k1,y57,u3,b2,x32,a2,j10,...   # DTR, recommended
+  ./loop_test.py -n 1000000 -i f140,s2,q0,l8,k2,y103,u3,b2,x32,a2,j0,...  # SDR, sample shift
+  ./loop_test.py --wauto --auto --cal-only -i f120,s2,q0,l8,k2,y90,u3,b2,x32,a2   # SDR calibration
+
+The Nucleo keeps its settings (s<n> too) until it resets: after SDR runs
+put s0 in -i for DTR. The examples above without s<n> are DTR.
 
 Options (what runs, in this order: --calibrate, --wauto or --wcalibrate,
 --pcalibrate, --auto, --hcalibrate, then the test run of -n transfers,
