@@ -40,13 +40,17 @@ that later turned out wrong corrected where they stand. The outcome:
   4096 bytes: "Calibration with 4 KB transfers"). The settings for 75, 80
   and 90 MHz: "Recommended settings per CLK rate". With IO0 and IO7
   twisted with GND too (2026-12-10) the 80 MHz margins grew further: 54
-  clean `y` values, narrowest write window 21 taps.
+  clean `y` values, narrowest write window 21 taps (56 and 21 after the
+  IO5 twist, 2026-12-11).
 - **90 MHz (180 MB/s) has margin too since IO0 and IO7 were twisted with
   GND** (2026-12-10, "Fourth run: IO0 and IO7 twisted with GND"): 19 clean
   `y` values, IO0's write window 18 taps (it was 3), the same verification
   and all margins clean. Before that twist it passed without margin.
   A GND twist on IO5 afterwards widened IO4 (20 -> 37 taps) and IO5
-  (12 -> 17); "Fifth run: IO5 twisted with GND".
+  (12 -> 17); "Fifth run: IO5 twisted with GND". 75 and 80 MHz,
+  recalibrated on that wiring (2026-12-11), show the same: IO4 +18-20
+  taps, IO5 +4-5, reads unchanged; IO1 is now the narrowest write line at
+  every rate.
 - **The clock runs continuously only with MDMA** (`u3,b2,x32,a2`: 32-byte
   read requests, the CPU writes the head of each write and stays off the
   bus during the data phase). The HAL's byte-by-byte FIFO access and the
@@ -2026,8 +2030,37 @@ done (`--margin-xfers 0`).
 - The narrowest write line is now **IO1** (12 taps), already twisted.
   The only lines without a twist, IO2 and IO6, are the widest, so
   another plain twist has little left to gain.
-- 75 and 80 MHz are not recalibrated for this wiring yet; their settings
-  below are from the fourth run.
+
+75 and 80 MHz recalibrated on this wiring (2026-12-11) with the default
+counts: `./autocal.py --rates 75,80` (`u3`, 256 bytes),
+`autocal_20261211_131848/`, 40 minutes. Both pass: 20,000,000 loop
+transfers and 5,000,000 writes clean, `y` ±2 and `j` ±2 clean. `j` is
+unchanged (12 and 11). Compared with the fourth run:
+
+| | 75 MHz fourth run | 75 MHz fifth run | 80 MHz fourth run | 80 MHz fifth run |
+| - | ----------------- | ---------------- | ----------------- | ---------------- |
+| reads: clean in all harvested / set | `y29..y102` (74) / `y65` | `y32..y102` (71) / `y67` | `y33..y86` (54) / `y59` | `y33..y88` (56) / `y60` |
+| IO0 | `s-28..s7` (36) | `s-28..s5` (34) | `s-23..s3` (27) | `s-24..s4` (29) |
+| IO1 | `s-26..s2` (29) | `s-26..s3` (30) | `s-21..s0` (22) | `s-21..s-1` (21) |
+| IO2 | `s-30..s30` (61) | `s-30..s30` (61) | `s-27..s29` (57) | `s-26..s28` (55) |
+| IO3 | `s-26..s5` (32) | `s-27..s6` (34) | `s-21..s1` (23) | `s-22..s3` (26) |
+| IO4 | `s-23..s13` (37) | **`s-23..s31` (55+)** | `s-18..s10` (29) | **`s-19..s29` (49)** |
+| IO5 | `s-22..s5` (28) | **`s-23..s9` (33)** | `s-18..s2` (21) | **`s-19..s6` (26)** |
+| IO6 | `s-26..s31` (58) | `s-26..s31` (58) | `s-21..s30` (52) | `s-21..s31` (53) |
+| IO7 | `s-26..s10` (37) | `s-26..s10` (37) | `s-21..s7` (29) | `s-21..s8` (30) |
+| narrowest line | IO5 (28) | IO1 (30) | IO5 (21) | IO1 (21) |
+
+- **The same picture as at 90 MHz**: IO4 gained 18-20 taps, all on the
+  late edge (at 75 MHz up to the end of the scan, `s31`), IO5 4-5 taps on
+  the late edge. The other lines moved within the scatter between runs
+  (1-3 taps).
+- **IO1 is now the narrowest line at every rate**; at 80 MHz it is no
+  wider than IO5 was (21 taps), so the narrowest window didn't grow there,
+  at 75 MHz it grew from 28 to 30.
+- **Reads unchanged** within the scatter (71 and 56 clean `y` values), as
+  at 90 MHz.
+- Both rates took 4 write harvest rounds (the windows stopped moving
+  after round 3), where 80 MHz needed 1 in the fourth run.
 
 ### Checking a change without recalibrating
 
@@ -2181,22 +2214,30 @@ data path, so the calibration holds; `u2` only for its FIFO counters.
 `quicktest_u3.sh` runs these three (plus 10 MHz), `quicktest_u2.sh` the
 same with `u2`.
 
-Since 2026-12-10, with IO0 and IO7 twisted with GND as well ("Fourth
-run: IO0 and IO7 twisted with GND"; `u3`, all `y` ±2 and `j` ±2 clean):
+Since 2026-12-11, with IO0, IO7 and IO5 twisted with GND as well
+("Fourth run: IO0 and IO7 twisted with GND", "Fifth run: IO5 twisted
+with GND"; `u3`):
 
-- **80 MHz: `-i f80,l8,q1,k1,y59,u3,b2,x32,a2,j11,i1:9,i0:2,i12:4,i7:10,i3:20,i15:40,i4:80`**,
-  54 clean `y` values (`y33..y86`), narrowest write window 21 taps (IO5).
-- **75 MHz: `-i f75,l8,q1,k1,y65,u3,b2,x32,a2,j12,i1:9,i0:2,i12:4,i7:10,i3:20,i14:40,i4:80`**,
-  74 clean `y` values (`y29..y102`), narrowest write window 28 taps (IO5).
+- **80 MHz: `-i f80,l8,q1,k1,y60,u3,b2,x32,a2,j11,i1:9,i0:2,i12:4,i16:50,i4:a0`**,
+  56 clean `y` values (`y33..y88`), narrowest write window 21 taps (IO1),
+  all `y` ±2 and `j` ±2 clean.
+- **75 MHz: `-i f75,l8,q1,k1,y67,u3,b2,x32,a2,j12,i0:3,i12:4,i1:8,i16:10,i5:20,i14:40,i4:80`**,
+  71 clean `y` values (`y32..y102`), narrowest write window 30 taps (IO1),
+  all `y` ±2 and `j` ±2 clean.
 - **90 MHz: `-i f90,l8,q1,k1,y58,u3,b2,x32,a2,j10,i0:3,i13:4,i2:8,i15:10,i6:20,i16:40,i5:80`**
-  (180 MB/s on the bus), with IO5 twisted with GND too ("Fifth run: IO5
-  twisted with GND"): 19 clean `y` values (`y49..y67`), narrowest write
-  window 12 taps (IO1), 20,000,000 loop transfers clean; margin runs not
-  done. Before the IO5 twist:
-  `-i f90,l8,q1,k1,y59,u3,b2,x32,a2,j9,i1:1,i0:a,i12:4,i6:10,i3:20,i15:40,i4:80`,
-  19 clean `y` values (`y50..y68`), narrowest write window 12 taps (IO5).
+  (180 MB/s on the bus): 19 clean `y` values (`y49..y67`), narrowest write
+  window 12 taps (IO1), 20,000,000 loop transfers clean (quick
+  recalibration); margin runs not done.
 
-75 and 80 MHz above are from before the IO5 twist (to be recalibrated).
+Before the IO5 twist (2026-12-10, IO0 and IO7 twisted; all margins
+clean):
+
+- 80 MHz: `-i f80,l8,q1,k1,y59,u3,b2,x32,a2,j11,i1:9,i0:2,i12:4,i7:10,i3:20,i15:40,i4:80`,
+  54 clean `y` values (`y33..y86`), narrowest write window 21 taps (IO5).
+- 75 MHz: `-i f75,l8,q1,k1,y65,u3,b2,x32,a2,j12,i1:9,i0:2,i12:4,i7:10,i3:20,i14:40,i4:80`,
+  74 clean `y` values (`y29..y102`), narrowest write window 28 taps (IO5).
+- 90 MHz: `-i f90,l8,q1,k1,y59,u3,b2,x32,a2,j9,i1:1,i0:a,i12:4,i6:10,i3:20,i15:40,i4:80`,
+  19 clean `y` values (`y50..y68`), narrowest write window 12 taps (IO5).
 
 Before the IO0/IO7 twist (2026-12-09):
 

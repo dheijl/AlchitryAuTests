@@ -104,7 +104,7 @@ Summary of [nucleo_ospi](https://github.com/dheijl/AlchitryAuTests/tree/main/nuc
 - **SDR:** 100 MHz on 8 lines, clean (`s1 f100 l8 y80`), 100 MB/s.
 - **DTR with DQS:**
   - 80 MHz runs with margin in both directions, 160 MB/s on the bus, at any transfer length up to 4 KB (autocal at 256 and at 4096 bytes gives the same settings).
-  - 90 MHz (180 MB/s) has margin too since GND wires were twisted with IO0 and IO7 (2026-12-10): 19 clean `y` values and an 18-tap IO0 write window (both were 3 before), 20,000,000 loop transfers and 5,000,000 writes clean, all margins clean. 75 and 80 MHz, recalibrated on that wiring, gained as much (80 MHz: 54 clean `y` values); 100 MHz has no clean `y` at all.
+  - 90 MHz (180 MB/s) has margin too since GND wires were twisted with IO0 and IO7 (2026-12-10): 19 clean `y` values and an 18-tap IO0 write window (both were 3 before), 20,000,000 loop transfers and 5,000,000 writes clean, all margins clean. 75 and 80 MHz, recalibrated on that wiring, gained as much (80 MHz: 54 clean `y` values); 100 MHz has no clean `y` at all. A further GND twist on IO5 (recalibrated 2026-12-10/11 at 75/80/90 MHz) widened the IO4 and IO5 write windows; reads stayed the same and IO1 is now the narrowest write line.
   - The clock runs continuously in both directions, using MDMA (`u3,b2,x32,a2`: 32-byte read requests, the CPU writes the head of each write and stays off the bus during the data phase).
 - **Calibration:** `autocal.py` finds the read (`y`, the Nucleo's DQS delay) and write settings automatically, including per-line write deskew with the Au's input delays (`i`, `j`). It also harvests rare failing transfers and replays them, verifies the result with long random runs, and checks the margins.
 - **Limits found:**
