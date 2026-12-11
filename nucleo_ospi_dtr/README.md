@@ -89,7 +89,12 @@ that later turned out wrong corrected where they stand. The outcome:
 at each of 75/80/90 MHz on the current wiring (2026-12-11, "4 KB loop
 check on the current wiring").
 
-Left open (none of it needed): memory-mapped reads (the Au would need a real address phase).
+Not pursued: memory-mapped mode. It suits devices that act as memory,
+not a link test: the bus speed is the same, MDMA in indirect mode already
+keeps CLK running, accesses would come as short bursts each with its own
+command, and the Au would need a real address phase plus the OCTOSPI's
+read-ahead and NCS timeout. Only worth it if the Au should act as memory
+for an application (a new project).
 100 MHz has no clean `y` even with every GND twist.
 
 ## Wiring

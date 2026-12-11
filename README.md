@@ -118,4 +118,4 @@ Left open (none of it needed):
 
 1. `autocal.py --rates 75,90 --length 4096` on the current wiring.
 2. ~~Using `lib/ospi_host` in the SDR firmware (Nucleo_OSPI).~~ Done differently: SDR is now part of nucleo_ospi_dtr / Nucleo_OSPI_DTR (2026-12-11).
-3. Memory-mapped reads: the OCTOSPI could map the Au into the address space; a bigger change on both sides (the Au would need a real address phase).
+3. Not pursued: memory-mapped mode (the OCTOSPI maps the Au into the address space). It suits devices that act as memory (code in flash, a RAM or framebuffer), not a link test: the bus speed is the same, MDMA in indirect mode already keeps CLK running, accesses would come as short bursts each with its own command, and the Au would need a real address phase plus the OCTOSPI's read-ahead and NCS timeout. Only worth it if the Au should act as memory for an application, which would be a new project.

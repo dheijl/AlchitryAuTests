@@ -1,5 +1,16 @@
 # Octal SPI (OCTOSPI) between the Au and a NUCLEO-H723ZG
 
+> **Superseded (2026-12-11):** SDR now lives in
+> [`../nucleo_ospi_dtr`](../nucleo_ospi_dtr) with the
+> [Nucleo_OSPI_DTR](https://github.com/dheijl/Nucleo_OSPI_DTR) firmware
+> (Nucleo `s2`: SDR with the sample shift; the opcode selects SDR or DTR).
+> That version has MDMA (a continuously running CLK), IDELAY deskew per
+> line, PRBS and status opcodes and `autocal.py`, and is clean up to
+> 140 MHz on 8 lines (its README, "SDR data" and "SDR on hardware"). The
+> results below were measured with the HAL's byte-by-byte FIFO access,
+> which stalls CLK between data cycles. This design and its README stay
+> as history.
+
 The octal follow-up to [`../nucleo_spi/sck_sv`](../nucleo_spi/sck_sv), which
 runs single-bit SPI mode 1 up to 88 MHz. The NUCLEO-H723ZG's OCTOSPI1 is the
 controller and runs the Nucleo_OSPI firmware (PlatformIO project next to
