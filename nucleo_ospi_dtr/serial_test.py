@@ -36,7 +36,9 @@ Things to know:
     f<MHz>, q<n> DQS, y<n>/k<n> delay block unit/tap, d<n> dummy cycles,
     w<n> warmup read bytes, e<n> write data: e0 fox text, e1 echo of the
     read, so that --random tests the write path too).
-    There is no s<n>: DTR needs the sample shift off. Without -i the script uses whatever the
+    s<n> data mode: s0 DTR, s1 SDR, s2 SDR with sample shift (DTR needs the
+    sample shift off; SDR needs the Au bitstream of 2026-12-11 or later and
+    never uses DQS). Without -i the script uses whatever the
     Nucleo has. With -i it sends them first, prints the Nucleo's resulting
     settings ("CLK: ..." / "Bus: ...") and waits --settle seconds before the
     first line. Settings last until the Nucleo resets.
@@ -158,6 +160,7 @@ def first_diff(got, want, verbose=False):
 NUCLEO_SETTINGS = {
     "f": ("CLK MHz", range(2, 141)),
     "l": ("bus width", (1, 4, 8)),
+    "s": ("data mode (0 = DTR, 1 = SDR, 2 = SDR with sample shift)", range(3)),
     "q": ("DQS", range(2)),
     "d": ("dummy cycles", range(32)),
     "y": ("delay block setting", range(129)),
@@ -195,7 +198,7 @@ def parse_init(spec):
                 raise ValueError(f"'{x}': line mask must be hex 1..ff")
             mask = f":{m:x}"
         if key not in NUCLEO_SETTINGS or not val.isdigit():
-            raise ValueError(f"'{x}': expected f<MHz>, l<n>, q<n>, d<n>, y<n>, k<n>, w<n>, e<n>, u<n>, b<n>, i<n> or j<n>")
+            raise ValueError(f"'{x}': expected f<MHz>, l<n>, s<n>, q<n>, d<n>, y<n>, k<n>, w<n>, e<n>, u<n>, b<n>, i<n> or j<n>")
         what, allowed = NUCLEO_SETTINGS[key]
         if int(val) not in allowed:
             raise ValueError(f"'{x}': {what} must be one of {list(allowed)}"

@@ -113,12 +113,15 @@ which --cal-only leaves out):
                       (default auto: the only /dev/serial/by-id/ entry
                       with STMicroelectronics_STLINK in its name)
   -i, --init LIST     Nucleo settings to send first, comma separated, as
-                      for serial_test.py: f<MHz> l<lines> q<dqs> d<dummy>
-                      y<delay> k<tap> w<warmup> u<access> b<burst>
-                      x<read request> a<write tail>, and the Au's input
-                      delays i<tap> / i<tap>:<hex line mask> / j<CLK tap>,
-                      e.g. f80,l8,q1,k1,y62,u3,j16,i0:1. Without -i the
-                      Nucleo keeps its settings (they persist between runs)
+                      for serial_test.py: f<MHz> l<lines> s<data mode>
+                      q<dqs> d<dummy> y<delay> k<tap> w<warmup> u<access>
+                      b<burst> x<read request> a<write tail>, and the Au's
+                      input delays i<tap> / i<tap>:<hex line mask> /
+                      j<CLK tap>, e.g. f80,s0,l8,q1,k1,y62,u3,j16,i0:1.
+                      s0 = DTR data, s1 = SDR, s2 = SDR with the OCTOSPI's
+                      sample shift (SDR: Au bitstream of 2026-12-11 or
+                      later, no DQS). Without -i the Nucleo keeps its
+                      settings (they persist between runs, s<n> too)
   --settle SECONDS    wait after -i before testing (default 1)
 
   The test run
@@ -786,6 +789,16 @@ def wauto_calibrate(mcu, args, width, entries, info=None):
     info = {} if info is None else info
     used = list(range(width)) if width in (4, 8) else [0]
     per_s = args.wcalibrate or 10000
+    # SDR data (s1/s2): only s >= 0, i.e. data taps with the CLK tap at 0.
+    # A CLK tap also delays the Au's read data, and without DQS the Nucleo
+    # doesn't follow it: from about j20 at 100 MHz the status reads fail, so
+    # the sweep shows every line failing together (a read edge, not a write
+    # one) and harvesting there stops on "setting the Au's taps failed"
+    # (autocal_20261211_155541).
+    bus = [l for l in send(mcu, "?") if l.startswith("Bus:")]
+    s_lo = 0 if bus and " SDR" in bus[-1] else S_LO
+    if s_lo != S_LO:
+        print(f"== wauto: SDR data: only s{s_lo}..s{S_HI} (CLK tap 0)")
     print(f"== wauto: PRBS write window, {per_s} writes per s")
     r = calibrate(mcu, per_s, "write", want_lines=True)
     if r[0] is None:
@@ -793,10 +806,10 @@ def wauto_calibrate(mcu, args, width, entries, info=None):
     prbs_pl = r[2]
 
     def line_clean(pl, k):
-        return {s for s in range(S_LO, S_HI + 1) if s in pl and pl[s][k] == 0}
+        return {s for s in range(s_lo, S_HI + 1) if s in pl and pl[s][k] == 0}
 
     def windows(clean):
-        return {k: clean_run(clean[k], S_LO, S_HI) for k in used}
+        return {k: clean_run(clean[k], s_lo, S_HI) for k in used}
 
     prbs_clean = {k: line_clean(prbs_pl, k) for k in used}
     win = windows(prbs_clean)
@@ -879,7 +892,7 @@ def wauto_calibrate(mcu, args, width, entries, info=None):
                     sv = dict(edges[side])
                     new = []
                     for step in range(AUTO_STEPS + 1):
-                        if all(not S_LO <= sv[k] <= S_HI for k in used):
+                        if all(not s_lo <= sv[k] <= S_HI for k in used):
                             break
                         new = harvest_at(sv, cap)
                         # round 1 starts at the PRBS edges: if writes fail too
@@ -917,7 +930,7 @@ def wauto_calibrate(mcu, args, width, entries, info=None):
             ok = replay(args.wauto_writes)
             heads.append(f"replay {r}")
             for k in used:
-                rows[k].append(fmt_run(clean_run(ok[k], S_LO, S_HI), "s"))
+                rows[k].append(fmt_run(clean_run(ok[k], s_lo, S_HI), "s"))
                 clean[k] &= ok[k]
     best = windows(clean)
     heads.append("clean in all")
@@ -966,7 +979,7 @@ def main():
     ap.add_argument("--max-errors", metavar="N", type=int, default=100,
                     help="stop after this many bad transfers (default 100; 0 = never)")
     ap.add_argument("-i", "--init", metavar="LIST",
-                    help="Nucleo settings to send first, comma separated, as for serial_test.py (f l q d y k w u b x a,"
+                    help="Nucleo settings to send first, comma separated, as for serial_test.py (f l s q d y k w u b x a,"
                          " and the Au's taps i<n>[:<hexmask>] j<n>), e.g. f80,l8,q1,k1,y62,u3,j16,i0:1;"
                          " without -i the Nucleo keeps its settings")
     ap.add_argument("--settle", metavar="SECONDS", type=float, default=1.0,

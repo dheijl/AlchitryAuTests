@@ -1,6 +1,7 @@
 // OCTOSPI peripheral for the NUCLEO-H723ZG (Nucleo_OSPI_DTR firmware):
-// SDR instruction, DTR (double transfer rate) data, clock mode 0 (CLK low
-// while NCS is high). The SDR version is ../../nucleo_ospi.
+// SDR instruction, DTR (double transfer rate) or SDR data, clock mode 0 (CLK
+// low while NCS is high). The opcode says which (see "SDR data" below). The
+// older SDR-only design is ../../nucleo_ospi.
 //
 // Transaction format (see ../README.md):
 //
@@ -11,6 +12,8 @@
 //   data         DTR: a transfer on each CLK edge, on 1, 4 or 8 lines, MSB
 //                first. Per cycle: 8 lines 2 bytes, 4 lines 1 byte (high
 //                nibble on the rising edge), 1 line 2 bits
+//                SDR opcodes: a transfer per cycle, MSB first. Per cycle:
+//                8 lines 1 byte, 4 lines a nibble (high first), 1 line 1 bit
 //
 //   opcode  meaning                        lines (instruction-address-data)
 //   0x0E    write (controller -> Au)       1-0-1D
@@ -41,9 +44,33 @@
 //   0xD0    set input or clock delay       1-1-0 (any data is ignored)
 //
 // These are made-up opcodes (only 0x0D is a flash DTR read), different from
-// the SDR ones so that an SDR controller gets no answer instead of garbage.
-// Any other opcode is ignored (the Au never drives the bus and the data is
-// discarded).
+// the SDR ones so that a controller in the wrong mode gets no answer instead
+// of garbage. Any other opcode is ignored (the Au never drives the bus and
+// the data is discarded).
+//
+// SDR data (Nucleo_OSPI_DTR s1/s2; the opcodes of ../../nucleo_ospi plus
+// PRBS and status): the same functions, data on one edge per cycle
+//   0x02    write                          1-0-1
+//   0x03    read                           1-0-1, data on IO1
+//   0x32    write                          1-0-4
+//   0x6B    read                           1-0-4
+//   0x82    write                          1-0-8
+//   0x8B    read                           1-0-8
+//   0x12 0x13 0x42 0x7B 0x92 0x9B          loop write / read (opcode + 0x10)
+//   0xE1    PRBS write                     1-1-1   (0xE4: 1-1-4, 0xE8: 1-1-8)
+//   0xF1    PRBS read                      1-1-1, data on IO1 (0xF4, 0xF8)
+//   0x51    status read                    1-0-1, data on IO1 (0x54, 0x58)
+// 0xD0 has no data phase and serves both modes. Everything below applies to
+// SDR as well, with these differences:
+//  - write data: the controller changes IO at the falling edge, the Au
+//    samples at the rising edge (IDDR Q1); the sample of cycle n is
+//    processed at f_(n+1) like DTR data (from the register d0_prev, so a
+//    full period). One extra CLK cycle is needed again: Nucleo_OSPI_DTR adds
+//    1 byte to SDR writes on any width.
+//  - read data cycle k: one byte / nibble / bit, sent from f_(7+DUMMY+k)
+//    for the whole cycle (both ODDR inputs the same). The controller samples
+//    it at c_(8+DUMMY+k), or at f_(8+DUMMY+k) with its sample shift.
+//  - DQS toggles as in DTR; the controller doesn't use it in SDR.
 //
 // A loop write stores its data like a write, but sets neither last_wr nor
 // last_rd, so the system side doesn't echo it to the serial port (which
@@ -222,6 +249,22 @@ module ospi_peripheral #(
     localparam logic [7:0] OP_ST_4    = 8'hC4;
     localparam logic [7:0] OP_ST_8    = 8'hC8;
     localparam logic [7:0] OP_DLY     = 8'hD0;  // set input delay
+    // SDR data
+    localparam logic [7:0] OP_SWRITE_1 = 8'h02;
+    localparam logic [7:0] OP_SREAD_1  = 8'h03;
+    localparam logic [7:0] OP_SWRITE_4 = 8'h32;
+    localparam logic [7:0] OP_SREAD_4  = 8'h6B;
+    localparam logic [7:0] OP_SWRITE_8 = 8'h82;
+    localparam logic [7:0] OP_SREAD_8  = 8'h8B;
+    localparam logic [7:0] OP_SPW_1    = 8'hE1; // PRBS write
+    localparam logic [7:0] OP_SPW_4    = 8'hE4;
+    localparam logic [7:0] OP_SPW_8    = 8'hE8;
+    localparam logic [7:0] OP_SPR_1    = 8'hF1; // PRBS read
+    localparam logic [7:0] OP_SPR_4    = 8'hF4;
+    localparam logic [7:0] OP_SPR_8    = 8'hF8;
+    localparam logic [7:0] OP_SST_1    = 8'h51; // status read
+    localparam logic [7:0] OP_SST_4    = 8'h54;
+    localparam logic [7:0] OP_SST_8    = 8'h58;
 
     localparam logic [31:0] LFSR_TAPS = 32'h80200003;
     localparam logic [31:0] SEED0     = 32'hFFFFFFFF;  // used for seed 0
@@ -471,13 +514,14 @@ module ospi_peripheral #(
 
     phase_t     phase   = SKIP;
     width_t     width   = W1;
+    logic       sdr     = 1'b0;     // an SDR opcode: one transfer per cycle
     logic [2:0] ibit    = '0;       // instruction bits received
     logic [7:0] ishift  = '0;       // instruction bits so far; at f_8 the opcode
     logic [3:0] dcnt    = '0;       // dummy cycles left
-    logic [1:0] sl      = '0;       // 1 line: cycle within the byte (2 bits each)
+    logic [2:0] sl      = '0;       // cycle within the byte (DTR 1 line: 0..3, SDR 4 lines: 0..1, SDR 1 line: 0..7)
     logic       wfirst  = 1'b0;     // PRBS write: f_40, nothing to process yet
-    logic [7:0] d0_prev = '0;       // write: first transfer of the previous cycle
-    logic [5:0] wsh     = '0;       // write, 1 line: bits of the current byte so far
+    logic [7:0] d0_prev = '0;       // write: first transfer (SDR: the transfer) of the previous cycle
+    logic [6:0] wsh     = '0;       // write, 1 or (SDR) 4 lines: bits of the current byte so far
     logic [7:0] rd_b0   = 8'hff;    // read: the byte(s) being sent
     logic [7:0] rd_b1   = 8'hff;
     logic [12:0] rd_addr = '0;      // read: the next byte to load (13 bits: the loop buffer wraps at 4096)
@@ -524,8 +568,19 @@ module ospi_peripheral #(
     assign l8  = lfsr_step8(lfsr);
     assign l16 = lfsr_step8(l8);
 
+    logic w2;                       // two bytes per cycle: 8-line DTR
+    assign w2 = width == W8 && !sdr;
+
     logic last_sl;                  // this cycle completes a byte
-    assign last_sl = width != W1 || sl == 2'd3;
+    always_comb
+        if (sdr)
+            case (width)
+                W8:      last_sl = 1'b1;
+                W4:      last_sl = sl[0];
+                default: last_sl = sl == 3'd7;
+            endcase
+        else
+            last_sl = width != W1 || sl[1:0] == 2'd3;
 
     // status bytes, see the top of this file
     logic [7:0] stat [NSTAT];
@@ -554,7 +609,7 @@ module ospi_peripheral #(
     assign rd_next = rd_addr + 13'd1;
     assign tx_b0 = rd_addr < 13'(tx_len)
                  ? (rd_addr[0] ? tx_odd[rd_addr[7:1]] : tx_even[rd_addr[7:1]]) : 8'hff;
-    assign tx_b1 = rd_next < 13'(tx_len) ? tx_odd[rd_addr[7:1]] : 8'hff;   // 8 lines: rd_addr is even
+    assign tx_b1 = rd_next < 13'(tx_len) ? tx_odd[rd_addr[7:1]] : 8'hff;   // w2: rd_addr is even
     assign lp_b0 = rd_addr[0] ? lq_odd : lq_even;
     assign lp_b1 = lq_odd;
     assign st_b0 = rd_addr < 13'(NSTAT) ? stat[rd_addr[4:0]] : 8'hff;
@@ -576,9 +631,9 @@ module ospi_peripheral #(
 
     // rd_addr after this edge (the loop buffer reads there, see above)
     logic [12:0] rd_addr_nx;
-    assign rd_addr_nx = fresh ? 13'd0 : load ? rd_addr + (width == W8 ? 13'd2 : 13'd1) : rd_addr;
+    assign rd_addr_nx = fresh ? 13'd0 : load ? rd_addr + (w2 ? 13'd2 : 13'd1) : rd_addr;
 
-    // write: the two transfers of the previous cycle
+    // write: the two transfers of the previous cycle (SDR: only wa)
     logic [7:0] wa, wb;
     assign wa = d0_prev;
     assign wb = in_f;
@@ -589,15 +644,23 @@ module ospi_peripheral #(
     logic       le_even, le_odd;    // loop buffer
     logic [7:0] wd_even, wd_odd;
     always_comb begin
-        case (width)
-            W8:      {wd_even, wd_odd} = {wa, wb};
-            W4:      {wd_even, wd_odd} = {2{wa[3:0], wb[3:0]}};
-            default: {wd_even, wd_odd} = {2{wsh, wa[0], wb[0]}};
-        endcase
-        // W8 writes both banks every cycle; W1/W4 alternate on rx_cnt[0].
-        // The loop buffer takes LOOP_LEN bytes, the receive buffer 256.
-        le_even = rx_we && (width == W8 || !rx_cnt[0]);
-        le_odd  = rx_we && (width == W8 ||  rx_cnt[0]);
+        if (sdr)
+            case (width)
+                W8:      {wd_even, wd_odd} = {2{wa}};
+                W4:      {wd_even, wd_odd} = {2{wsh[3:0], wa[3:0]}};
+                default: {wd_even, wd_odd} = {2{wsh, wa[0]}};
+            endcase
+        else
+            case (width)
+                W8:      {wd_even, wd_odd} = {wa, wb};
+                W4:      {wd_even, wd_odd} = {2{wa[3:0], wb[3:0]}};
+                default: {wd_even, wd_odd} = {2{wsh[5:0], wa[0], wb[0]}};
+            endcase
+        // w2 writes both banks every cycle; the others alternate on
+        // rx_cnt[0]. The loop buffer takes LOOP_LEN bytes, the receive
+        // buffer 256.
+        le_even = rx_we && (w2 || !rx_cnt[0]);
+        le_odd  = rx_we && (w2 ||  rx_cnt[0]);
         we_even = le_even && rx_cnt[12:8] == '0;
         we_odd  = le_odd  && rx_cnt[12:8] == '0;
     end
@@ -607,13 +670,12 @@ module ospi_peripheral #(
     assign rx_we = byte_done && !rx_cnt[LA];
     assign rx_count = rx_cnt[12:8] != '0 ? 9'd256 : rx_cnt[8:0];
 
-    // PRBS write: compare with the LFSR (1 and 4 lines: wd_even = wd_odd,
-    // one byte; 8 lines: two bytes). bad0/bad1 are from the registered
-    // compare.
+    // PRBS write: compare with the LFSR (one byte: wd_even = wd_odd; w2: two
+    // bytes). bad0/bad1 are from the registered compare.
     logic [7:0] diff0, diff1;
     logic       bad0, bad1;
     assign diff0 = wd_even ^ lfsr[7:0];
-    assign diff1 = width == W8 ? wd_odd ^ l8[7:0] : 8'h00;
+    assign diff1 = w2 ? wd_odd ^ l8[7:0] : 8'h00;
     assign bad0  = |cq_d0;
     assign bad1  = |cq_d1;
 
@@ -689,6 +751,7 @@ module ospi_peripheral #(
                     src    <= S_TX;
                     pchk   <= 1'b0;
                     addr_dly <= 1'b0;
+                    sdr    <= 1'b0;
                     case (ishift)
                         OP_WRITE_1: begin phase <= WR;        width <= W1; last_wr <= 1'b1; end
                         OP_WRITE_4: begin phase <= WR;        width <= W4; last_wr <= 1'b1; end
@@ -714,6 +777,28 @@ module ospi_peripheral #(
                         OP_ST_4: begin phase <= DUMMY_CYC; width <= W4; src <= S_STAT; end
                         OP_ST_8: begin phase <= DUMMY_CYC; width <= W8; src <= S_STAT; end
                         OP_DLY:  begin phase <= ADDR; addr_dly <= 1'b1; end
+                        // SDR data: the same, with sdr set
+                        OP_SWRITE_1: begin phase <= WR;        width <= W1; sdr <= 1'b1; last_wr <= 1'b1; end
+                        OP_SWRITE_4: begin phase <= WR;        width <= W4; sdr <= 1'b1; last_wr <= 1'b1; end
+                        OP_SWRITE_8: begin phase <= WR;        width <= W8; sdr <= 1'b1; last_wr <= 1'b1; end
+                        OP_SREAD_1:  begin phase <= DUMMY_CYC; width <= W1; sdr <= 1'b1; last_rd <= 1'b1; end
+                        OP_SREAD_4:  begin phase <= DUMMY_CYC; width <= W4; sdr <= 1'b1; last_rd <= 1'b1; end
+                        OP_SREAD_8:  begin phase <= DUMMY_CYC; width <= W8; sdr <= 1'b1; last_rd <= 1'b1; end
+                        OP_SWRITE_1 + OP_LOOP: begin phase <= WR;        width <= W1; sdr <= 1'b1; end
+                        OP_SWRITE_4 + OP_LOOP: begin phase <= WR;        width <= W4; sdr <= 1'b1; end
+                        OP_SWRITE_8 + OP_LOOP: begin phase <= WR;        width <= W8; sdr <= 1'b1; end
+                        OP_SREAD_1 + OP_LOOP:  begin phase <= DUMMY_CYC; width <= W1; sdr <= 1'b1; src <= S_LOOP; end
+                        OP_SREAD_4 + OP_LOOP:  begin phase <= DUMMY_CYC; width <= W4; sdr <= 1'b1; src <= S_LOOP; end
+                        OP_SREAD_8 + OP_LOOP:  begin phase <= DUMMY_CYC; width <= W8; sdr <= 1'b1; src <= S_LOOP; end
+                        OP_SPW_1: begin phase <= ADDR; width <= W1; sdr <= 1'b1; addr_rd <= 1'b0; pchk <= 1'b1; end
+                        OP_SPW_4: begin phase <= ADDR; width <= W4; sdr <= 1'b1; addr_rd <= 1'b0; pchk <= 1'b1; end
+                        OP_SPW_8: begin phase <= ADDR; width <= W8; sdr <= 1'b1; addr_rd <= 1'b0; pchk <= 1'b1; end
+                        OP_SPR_1: begin phase <= ADDR; width <= W1; sdr <= 1'b1; addr_rd <= 1'b1; src <= S_PRBS; end
+                        OP_SPR_4: begin phase <= ADDR; width <= W4; sdr <= 1'b1; addr_rd <= 1'b1; src <= S_PRBS; end
+                        OP_SPR_8: begin phase <= ADDR; width <= W8; sdr <= 1'b1; addr_rd <= 1'b1; src <= S_PRBS; end
+                        OP_SST_1: begin phase <= DUMMY_CYC; width <= W1; sdr <= 1'b1; src <= S_STAT; end
+                        OP_SST_4: begin phase <= DUMMY_CYC; width <= W4; sdr <= 1'b1; src <= S_STAT; end
+                        OP_SST_8: begin phase <= DUMMY_CYC; width <= W8; sdr <= 1'b1; src <= S_STAT; end
                         default: ;
                     endcase
                 end
@@ -756,17 +841,22 @@ module ospi_peripheral #(
                         phase <= RD;
                 end
                 RD:
-                    sl <= sl + 2'd1;
+                    sl <= last_sl ? 3'd0 : sl + 3'd1;
                 WR:
                     if (wfirst)
                         wfirst <= 1'b0;
                     else begin
-                        wsh <= {wsh[3:0], wa[0], wb[0]};
-                        sl  <= sl + 2'd1;
+                        if (!sdr)
+                            wsh <= {wsh[4:0], wa[0], wb[0]};
+                        else if (width == W4)
+                            wsh <= {wsh[2:0], wa[3:0]};
+                        else
+                            wsh <= {wsh[5:0], wa[0]};
+                        sl  <= last_sl ? 3'd0 : sl + 3'd1;
                         if (rx_we)
-                            rx_cnt <= rx_cnt + (width == W8 ? 13'd2 : 13'd1);
+                            rx_cnt <= rx_cnt + (w2 ? 13'd2 : 13'd1);
                         if (pchk && byte_done)
-                            lfsr <= width == W8 ? l16 : l8;
+                            lfsr <= w2 ? l16 : l8;
                     end
                 default: ;  // SKIP
             endcase
@@ -775,7 +865,7 @@ module ospi_peripheral #(
                 rd_b0   <= src_b0;
                 rd_b1   <= src_b1;
                 if (src == S_PRBS)
-                    lfsr <= width == W8 ? l16 : l8;
+                    lfsr <= w2 ? l16 : l8;
             end
         end
         rd_addr <= rd_addr_nx;  // 0 at f_0
@@ -786,10 +876,10 @@ module ospi_peripheral #(
         cq_d0 <= diff0;
         cq_d1 <= diff1;
 
-        // stage 2, one falling edge later (also at f_0). width is still
-        // that of the write: it only changes at f_8.
+        // stage 2, one falling edge later (also at f_0). width and sdr are
+        // still those of the write: they only change at f_8.
         if (cq_v) begin
-            pw_cnt  <= pw_cnt + (width == W8 ? 16'd2 : 16'd1);
+            pw_cnt  <= pw_cnt + (w2 ? 16'd2 : 16'd1);
             pw_bad  <= pw_bad + 16'(bad0) + 16'(bad1);
             pw_bits <= pw_bits | cq_d0 | cq_d1;
             if (pw_first == 16'hffff) begin
@@ -816,24 +906,35 @@ module ospi_peripheral #(
     logic drive;
     assign drive = !fresh && (phase == RD || dummy_last);
 
+    // SDR: the same value from both edges, so it stays for the whole cycle.
     always_comb begin
         out_a = 8'hff;
         out_b = 8'hff;
         case (width)
             W8: begin
                 out_a = rd_b0;
-                out_b = rd_b1;
+                out_b = sdr ? rd_b0 : rd_b1;
                 oe_d  = 8'hff;
             end
             W4: begin
-                out_a[3:0] = rd_b0[7:4];
-                out_b[3:0] = rd_b0[3:0];
-                oe_d       = 8'h0f;
+                if (sdr) begin
+                    out_a[3:0] = sl[0] ? rd_b0[3:0] : rd_b0[7:4];
+                    out_b[3:0] = out_a[3:0];
+                end else begin
+                    out_a[3:0] = rd_b0[7:4];
+                    out_b[3:0] = rd_b0[3:0];
+                end
+                oe_d = 8'h0f;
             end
             default: begin
-                out_a[1] = rd_b0[{~sl, 1'b1}];      // bits 7, 5, 3, 1
-                out_b[1] = rd_b0[{~sl, 1'b0}];      // bits 6, 4, 2, 0
-                oe_d     = 8'h02;
+                if (sdr) begin
+                    out_a[1] = rd_b0[~sl];              // bits 7..0
+                    out_b[1] = out_a[1];
+                end else begin
+                    out_a[1] = rd_b0[{~sl[1:0], 1'b1}]; // bits 7, 5, 3, 1
+                    out_b[1] = rd_b0[{~sl[1:0], 1'b0}]; // bits 6, 4, 2, 0
+                end
+                oe_d = 8'h02;
             end
         endcase
         // The preamble cycle sends all ones: rd_b0/rd_b1 are only loaded at

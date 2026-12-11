@@ -154,6 +154,13 @@ ACCESS = {                           # --access -> Nucleo settings (set explicit
     "u3": "u3,b2,x32,a2",
 }
 ACCESS_NOW = ACCESS["u3"]            # set by main from --access
+DATA = {                             # --data -> Nucleo settings (s<n> persists too, so
+    "dtr": "s0,q1",                  # always sent; SDR reads never use DQS: q0)
+    "sdr": "s1,q0",
+    "sdr-shift": "s2,q0",
+}
+DATA_NOW = DATA["dtr"]               # set by main from --data
+K_NOW = 1                            # delay block tap, from --k
 
 
 class Tee:
@@ -226,7 +233,7 @@ def rate_str(done, errs):
 
 
 def settings(f, y, taps):
-    return f"f{f},l8,q1,k1,y{y},{ACCESS_NOW}" + (f",{taps}" if taps else "")
+    return f"f{f},{DATA_NOW},l8,k{K_NOW},y{y},{ACCESS_NOW}" + (f",{taps}" if taps else "")
 
 
 def taps_of(init):
@@ -423,7 +430,7 @@ def pick_y(nuc, f, a, res, cands, taps, errors):
 def report(results, best, out, a):
     lines = ["# Automatic calibration", "",
              f"{time.strftime('%Y-%m-%d %H:%M')}, rates {a.rates}, {a.length} bytes per transfer,"
-             f" access {a.access} ({ACCESS[a.access]})"
+             f" data {a.data}, k{a.k}, access {a.access} ({ACCESS[a.access]})"
              + (f", {len(a.known)} known bad transfers from {', '.join(a.harvest)}" if a.known else ""),
              ""]
     if best:
@@ -491,6 +498,13 @@ def main():
                     help="FIFO access: u3 = MDMA with " + ACCESS["u3"] + " (default, continuous CLK, CPU quiet),"
                          " u2 = the same with SR polling (the 2026-12-09 run; ~2 %% stalls at 90 MHz),"
                          " u1 = 32-bit CPU access (the 2026-12-08 runs)")
+    ap.add_argument("--data", choices=list(DATA), default="dtr",
+                    help="data mode: dtr (default), sdr, or sdr-shift (SDR with the OCTOSPI's sample shift);"
+                         " SDR needs the Au bitstream of 2026-12-11 or later, and its own calibration"
+                         " (other y and taps than DTR)")
+    ap.add_argument("--k", metavar="K", type=int, default=1, choices=range(1, 13),
+                    help="delay block tap 1..12 (default 1): the y sweep covers about k times the delay of k1;"
+                         " SDR with sample shift needs more than k1 gives from about 110 MHz")
     ap.add_argument("--outdir", metavar="DIR", help="directory for log, report and harvest files (default autocal_<date>_<time>)")
     ap.add_argument("--length", metavar="N", type=int, default=256,
                     help="bytes per transfer, even, 2..4096 (default 256; above 256 needs the Au's 4 KB loop buffer,"
@@ -521,8 +535,10 @@ def main():
                     help="step 5: transfers per margin run at y-2, y+2 (loop) and j-2, j+2 (PRBS writes),"
                          " reported only; 0 = none (default 1000000)")
     a = ap.parse_args()
-    global ACCESS_NOW
+    global ACCESS_NOW, DATA_NOW, K_NOW
     ACCESS_NOW = ACCESS[a.access]
+    DATA_NOW = DATA[a.data]
+    K_NOW = a.k
 
     try:
         rates = sorted({int(x) for x in a.rates.split(",") if x.strip()})
@@ -557,7 +573,7 @@ def main():
 
 def run(a, rates, out):
     """Everything after the options: basics, the rates, the report."""
-    print(f"autocal {time.strftime('%Y-%m-%d %H:%M:%S')}: rates {rates}, access {ACCESS_NOW},"
+    print(f"autocal {time.strftime('%Y-%m-%d %H:%M:%S')}: rates {rates}, data {a.data}, k{a.k}, access {ACCESS_NOW},"
           f" output in {out}/")
     if a.known:
         print(f"known bad transfers: {len(a.known)} from {', '.join(a.harvest)}, replayed by --auto")

@@ -24,7 +24,9 @@
 // bytes (the most the Au keeps), so the echo FIFO fills up and COPY has to
 // wait for it. The round after that puts 3 ns high glitches on NCS in the
 // middle of the read and the write, as the Au's own read data did on
-// hardware: they must be ignored.
+// hardware: they must be ignored. Before those two, the same tests with SDR
+// data (sdr_mode: SDR opcodes, one transfer per cycle), with and without the
+// controller's sample shift.
 // Ends with: done: <n> rounds, <e> errors
 
 `default_nettype none
@@ -134,12 +136,21 @@ module tb;
     // ---------------------------------------------------- OCTOSPI controller
     // loopback opcodes (opcode + 0x10) instead of the normal ones
     bit loop_ops = 1'b0;
+    // SDR data (Nucleo_OSPI_DTR s1, s2): SDR opcodes, writes change IO at the
+    // falling edge, reads are sampled at the next rising edge after the Au
+    // sends (sdr_shift: at the falling edge after that, the sample shift)
+    bit sdr_mode  = 1'b0;
+    bit sdr_shift = 1'b0;
 
     function automatic u8 read_op(int width);
+        if (sdr_mode)
+            return (width == 8 ? 8'h8B : width == 4 ? 8'h6B : 8'h03) + (loop_ops ? 8'h10 : 8'h00);
         return (width == 8 ? 8'h8D : width == 4 ? 8'h6D : 8'h0D) + (loop_ops ? 8'h10 : 8'h00);
     endfunction
 
     function automatic u8 write_op(int width);
+        if (sdr_mode)
+            return (width == 8 ? 8'h82 : width == 4 ? 8'h32 : 8'h02) + (loop_ops ? 8'h10 : 8'h00);
         return (width == 8 ? 8'h8E : width == 4 ? 8'h3E : 8'h0E) + (loop_ops ? 8'h10 : 8'h00);
     endfunction
 
@@ -205,9 +216,24 @@ module tb;
         bytes_t s;
         u8      oe = width == 8 ? 8'hff : width == 4 ? 8'h0f : 8'h01;
         data.push_back(8'hff);
-        if (width == 8) data.push_back(8'hff);
+        if (width == 8 && !sdr_mode) data.push_back(8'hff);
         s = to_slices(data, width);
         send_op(op != 8'h00 ? op : write_op(width), has_addr, addr);
+        if (sdr_mode) begin
+            // a transfer per cycle, changed at the falling edge (send_op
+            // returned at one), sampled at the rising edge
+            m_oe = oe;
+            foreach (s[j]) begin
+                m_out = s[j];
+                #(T / 2);
+                m_clk = 1'b1;           // c_8, c_9, ...: samples s[j]
+                #(T / 2);
+                m_clk = 1'b0;
+                if (j == glitch_at) ncs_glitch();
+            end
+            end_xfer();
+            return;
+        end
         #(T / 4);
         m_oe  = oe;
         m_out = s[0];
@@ -254,12 +280,24 @@ module tb;
         end
         // data cycles; the Au's first transfer went out at the last dummy
         // falling edge
-        for (int j = 0; j < nt; j++) begin
-            if (!use_dqs) smp.push_back(m_in);
-            m_clk = ~m_clk;
-            if (j == glitch_at) ncs_glitch();
-            #(T / 2);
-        end
+        if (sdr_mode)
+            // one transfer per cycle
+            for (int j = 0; j < nt; j++) begin
+                if (!sdr_shift) smp.push_back(m_in);
+                m_clk = 1'b1;
+                #(T / 2);
+                if (sdr_shift) smp.push_back(m_in);
+                m_clk = 1'b0;
+                if (j == glitch_at) ncs_glitch();
+                #(T / 2);
+            end
+        else
+            for (int j = 0; j < nt; j++) begin
+                if (!use_dqs) smp.push_back(m_in);
+                m_clk = ~m_clk;
+                if (j == glitch_at) ncs_glitch();
+                #(T / 2);
+            end
         // the OCTOSPI may add a few clock cycles after the last data
         repeat (2) begin
             m_clk = 1'b1;
@@ -440,14 +478,15 @@ module tb;
         return p;
     endfunction
 
+    // DTR 0xA_ / 0xB_ / 0xC_ + lines, SDR 0xE_ / 0xF_ / 0x5_ + lines
     function automatic u8 pw_op(int width);
-        return width == 8 ? 8'hA8 : width == 4 ? 8'hA4 : 8'hA1;
+        return (sdr_mode ? 8'hE0 : 8'hA0) | u8'(width);
     endfunction
     function automatic u8 pr_op(int width);
-        return width == 8 ? 8'hB8 : width == 4 ? 8'hB4 : 8'hB1;
+        return (sdr_mode ? 8'hF0 : 8'hB0) | u8'(width);
     endfunction
     function automatic u8 st_op(int width);
-        return width == 8 ? 8'hC8 : width == 4 ? 8'hC4 : 8'hC1;
+        return (sdr_mode ? 8'h50 : 8'hC0) | u8'(width);
     endfunction
 
     function automatic int be(bytes_t b, int off, int len);
@@ -653,6 +692,34 @@ module tb;
             end
             n++;
         end
+        // SDR data: normal, loopback (4 KB on 8 lines, past 256 bytes on 4
+        // lines, 2 bytes), PRBS and status for each width, with and without
+        // the sample shift; a glitch round; then the DTR rounds below must
+        // still work
+        sdr_mode = 1'b1;
+        for (int s = 0; s < 2; s++) begin
+            sdr_shift = s[0];
+            foreach (widths[w]) begin
+                round(n, widths[w], 1'b0, 5 + 7 * n % 50, 64, 63);
+                n++;
+                loop_round(n, widths[w], 1'b0, widths[w] == 8 ? 257 : 33);
+                n++;
+                prbs_round(n, widths[w], 1'b0, widths[w] == 1 ? 24 : 65, 32'h5D5D_0000 + n * 32'h9E37_79B9);
+                n++;
+            end
+        end
+        loop_round(n, 8, 1'b0, 4096);
+        n++;
+        loop_round(n, 4, 1'b0, 300);
+        n++;
+        loop_round(n, 8, 1'b0, 2);
+        n++;
+        glitch_at = 20;
+        round(n, 8, 1'b0, 40, 64, 64);
+        n++;
+        glitch_at = -1;
+        sdr_mode  = 1'b0;
+        sdr_shift = 1'b0;
         round(n, 8, 1'b1, 64, 196, 256);
         n++;
         glitch_at = 20;
