@@ -728,6 +728,11 @@ module ospi_peripheral #(
     assign load = dummy_last || (phase == RD && last_sl);
 
     // rd_addr after this edge (the loop buffer reads there, see above)
+    // Vivado DRC REQP-1840 (RAMB18 async control check) flags the loop
+    // buffer read address because `fresh` has an asynchronous set. Harmless:
+    // NCS only sets `fresh` with CLK stopped (see alchitry.xdc), its release
+    // is synchronous (f_0), and these are read-port pins (writes use lw_addr),
+    // so a read nobody uses yet is the worst case, never the RAM contents.
     logic [12:0] rd_addr_nx;
     assign rd_addr_nx = fresh ? 13'd0 : load ? rd_addr + (w2 ? 13'd2 : 13'd1) : rd_addr;
 
