@@ -22,8 +22,9 @@ nucleo_ospi_dtr/autocal_*/
 # loop_test.py's default --save / --wsave names (named files are kept on purpose)
 nucleo_ospi_dtr/harvest_*.txt
 nucleo_ospi_dtr/wharvest_*.txt
-# test_everything logfile
+# test_everything logfile, test_everything_full.sh burn-in logs
 nucleo_ospi_dtr/test_everything.log
+nucleo_ospi_dtr/burnin_*.log
 
 # Alchitry Labs project lock files
 .*.lock

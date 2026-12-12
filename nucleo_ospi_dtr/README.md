@@ -380,8 +380,9 @@ Only `src/ospi_peripheral.sv` differs from `../nucleo_ospi` in substance;
   100 MHz clk domain: the new tap and line mask are set in the CLK domain,
   a toggle is synchronised to clk, and the load happens once NCS is high
   (CLK stopped, so tap and mask are stable). `VAR_LOAD` ignores
-  `IDELAY_VALUE`, so the power-up taps are loaded 2.55 us after
-  configuration; Vivado still times the paths at `IDELAY_VALUE`, so the
+  `IDELAY_VALUE`, so the power-up taps are loaded 2.55 us after the
+  IDELAYCTRL reports `RDY` (since 2026-12-12; before, 2.55 us after
+  configuration, which could be before the MMCM had locked); Vivado still times the paths at `IDELAY_VALUE`, so the
   timing table below is for the power-up taps. The IDELAYs need an
   IDELAYCTRL with a 200 MHz reference clock: an MMCM in `alchitry_top.sv`
   (100 MHz x 10 / 5).
@@ -412,6 +413,50 @@ I/O timing unchanged (write su/hold 0.146/0.186 ns at 100 MHz, tco
 (2026-12-10): `quicktest_u3.sh` 0 bad at 10/75/80/90 MHz, timing and
 transfers/s as before.
 
+**Code cleanup (2026-12-12):** a good-practice review of the
+SystemVerilog, with no change to what the design does on the pins:
+
+- The power-up IDELAY load waits for the IDELAYCTRL's `RDY` (synchronised
+  to clk) instead of a fixed 2.55 us after configuration; the MMCM that
+  makes the 200 MHz reference can take up to ~100 us to lock.
+- The tristate registers use `equivalent_register_removal = "no"` instead
+  of `keep` to stay separate (each must be in its own I/O cell).
+- Opcode decoding: named loopback opcodes (`OP_LWRITE_1`, ...) and a
+  `decode()` function returning a struct, instead of 36 case lines.
+- The SCK-domain logic is split into four blocks (phase machine, read data,
+  LFSR, PRBS statistics) instead of one.
+- `oe_d` has a default; `dbg_phase` and the NCS false paths in
+  `alchitry.xdc` document their assumptions.
+- `uart_rx`: the synchroniser starts high (no false start bit at
+  power-up), has `ASYNC_REG`, and the start bit is checked again at mid-bit.
+- SystemVerilog assertions in `ospi_peripheral.sv` (simulation only,
+  `` `ifndef SYNTHESIS ``): no pin driven with NCS high, `rx_cnt` within
+  the loop buffer, a data phase only ends with NCS, only reads drive the bus.
+
+Checked: `sim.sh` 48 rounds, 0 errors, no assertion failures; the build
+has the same 735 sequential cells (names and types) and the same I/O cell
+placement as before, 838 instead of 878 LUTs, setup slack +0.146 ns,
+hold +0.062 ns. On hardware: the quicktests, calibration and loop tests
+pass, and `test_everything.sh` passes all 14 steps (DTR 90 MHz, SDR 140
+MHz; a first version's 14th step was the script's own mistake, see below).
+Its calibration maps match the 2026-12-11 autocal runs: DTR 90 reads
+y42..y71 (y57 recommended), every line's recommended write tap 6+ taps
+inside its window; SDR 140 reads y81..y126 at k2 (y103), writes all lines
+s0..s26.
+
+Not changed, because it would change behaviour: in `alchitry_top`'s IDLE
+state a serial byte arriving in the same clk cycle as the end of a write
+without DRQ (Nucleo `t`) makes that write's echo get skipped.
+
+**A quick write calibration's settings are not usable (2026-12-12):**
+`test_everything.sh` first ran a loop test at the taps a plain
+`--wcalibrate 1000` chose, at DTR 90 MHz: 3 write errors in 1M, all IO0
+bit 0. With 1000 writes per step IO0 looks clean up to s21, but autocal's
+write harvesting found it fails above s2 (`autocal_20261211_141142`), and
+the plain calibration's middle, s2, sits right on that edge. Use the
+`--wcalibrate` maps for the margin picture only; settings come from
+`autocal.py`.
+
 ## Scripts
 
 | Script                                                                  | What it does                                                                                                  |
@@ -419,7 +464,7 @@ transfers/s as before.
 | `./build.sh [-t] [-f]`                                                  | Vivado batch build to `vivado/`; `-t` timing, `-f` flash                                                      |
 | `./timing.sh`                                                           | slack table for CLK = 50..140 MHz, read clock-to-out, delay window, DQS skew (`timing.tcl`)                   |
 | `./flash.sh [-r]`                                                       | load the .bin with the Alchitry loader (`-r`: RAM only)                                                       |
-| `./sim.sh`                                                              | xsim testbench `sim/tb_top.sv`                                                                                |
+| `./sim.sh`                                                              | xsim testbench `sim/tb_top.sv` (plus the assertions in `ospi_peripheral.sv`)                                  |
 | `./serial_test.py -n 100 -i f50,l8,q0,y40`                              | round trip with READ and WRITE checks; `-i` sets up the Nucleo first                                          |
 | `./loop_test.py -n 100000 -i f100,l8,q1,y64`                            | loopback test run by the Nucleo without the serial ports (at bus speed only with `u1`); only errors come back |
 | `./loop_test.py --mode write -i f60,l8,q1,k1,y79,u1`                    | PRBS test of one direction (`--mode read` / `write`); `--calibrate [N]` finds `y` first                       |
@@ -431,6 +476,8 @@ transfers/s as before.
 | `./quicktest_u3.sh` (`_u2`, `quicktest.sh`)                             | DTR check at 10/75/80/90 MHz with the recommended settings                                                    |
 | `./quicktest_sdr.sh`                                                    | SDR bring-up at 10 MHz: 1, 4, 8 lines, `s1` and `s2`, loop / PRBS read / PRBS write                           |
 | `./quicktest_sdr_rates.sh`                                              | SDR check at 100/120/140 MHz with the recommended `s2` settings, then back to DTR                             |
+| `./test_everything.sh`                                                  | short regression, DTR 90 + SDR 140 MHz: loop 256 B / 4 KB, PRBS read / write, serial round trip, calibration maps; summary and exit code |
+| `./test_everything_full.sh [dtr75 ... sdr140]`                         | burn-in: the same at autocal's counts (20M loop, 5M PRBS each way) at every recommended rate, ~1 hour; `burnin_*.log` |
 
 `serial_test.py -i` takes the Nucleo_OSPI_DTR settings: `f<MHz>`, `l<n>`,
 `q<n>` (DQS), `y<n>` and `k<n>` (delay block unit and tap), `d<n>`,
