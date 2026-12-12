@@ -566,6 +566,7 @@ def least_bad_y(prbs_clean, finals, ranking=None):
         return min(cap, sum(min(10, hb.get(y, 10)) for hb in finals))
 
     win = clean_run(prbs_clean)
+    assert win is not None     # prbs_clean is not empty
     mid = (win[0] + win[1]) / 2
     key = lambda v: (total(v), total(v - 1) + total(v + 1), abs(v - mid))
     y = min(prbs_clean, key=key)
@@ -638,6 +639,7 @@ def auto_calibrate(mcu, args, width, entries, info=None):
         return None
     prbs_clean = {y for y, b in bad.items() if b == 0}
     window = clean_run(prbs_clean)
+    assert window is not None  # calibrate found a clean y
     info["prbs"] = window
     info["save"] = save_name
     print(f"== auto: PRBS window {fmt_run(window)}")
@@ -956,7 +958,7 @@ def wauto_calibrate(mcu, args, width, entries, info=None):
     clk, d, note = taps_for(mid, used)
     set_taps(mcu, clk, d)
     opts = taps_opts(clk, d)
-    narrow = [k for k in used if best[k][1] - best[k][0] + 1 < 5]
+    narrow = [k for k in used if (b := best[k]) and b[1] - b[0] + 1 < 5]
     print(f"== wauto: set CLK tap {clk}, data taps {' '.join(map(str, d))}"
           + (f", {note}" if note else "")
           + (", narrow (< 5 values): " + ", ".join(f"IO{k}" for k in narrow) if narrow else ""))

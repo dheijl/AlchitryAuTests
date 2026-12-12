@@ -227,12 +227,15 @@ module ospi_peripheral #(
 );
 
     // 3: the opcode is decoded at f_8, the first dummy cycle (see above)
-    if (DUMMY < 3 || DUMMY > 15)
+    if (DUMMY < 3 || DUMMY > 15) begin : g_chk_dummy
         $error("DUMMY must be 3..15");
-    if (IN_DELAY < 0 || IN_DELAY > 31)
+    end
+    if (IN_DELAY < 0 || IN_DELAY > 31) begin : g_chk_in_delay
         $error("IN_DELAY must be 0..31");
-    if (CLK_DELAY < 0 || CLK_DELAY > 31)
+    end
+    if (CLK_DELAY < 0 || CLK_DELAY > 31) begin : g_chk_clk_delay
         $error("CLK_DELAY must be 0..31");
+    end
 
     localparam logic [7:0] OP_WRITE_1 = 8'h0E;
     localparam logic [7:0] OP_READ_1  = 8'h0D;
@@ -268,27 +271,28 @@ module ospi_peripheral #(
     localparam logic [7:0] OP_SST_4    = 8'h54;
     localparam logic [7:0] OP_SST_8    = 8'h58;
     // loopback: opcode + OP_LOOP
-    localparam logic [7:0] OP_LWRITE_1  = 8'(OP_WRITE_1  + OP_LOOP);   // 0x1E
-    localparam logic [7:0] OP_LREAD_1   = 8'(OP_READ_1   + OP_LOOP);   // 0x1D
-    localparam logic [7:0] OP_LWRITE_4  = 8'(OP_WRITE_4  + OP_LOOP);   // 0x4E
-    localparam logic [7:0] OP_LREAD_4   = 8'(OP_READ_4   + OP_LOOP);   // 0x7D
-    localparam logic [7:0] OP_LWRITE_8  = 8'(OP_WRITE_8  + OP_LOOP);   // 0x9E
-    localparam logic [7:0] OP_LREAD_8   = 8'(OP_READ_8   + OP_LOOP);   // 0x9D
-    localparam logic [7:0] OP_SLWRITE_1 = 8'(OP_SWRITE_1 + OP_LOOP);   // 0x12
-    localparam logic [7:0] OP_SLREAD_1  = 8'(OP_SREAD_1  + OP_LOOP);   // 0x13
-    localparam logic [7:0] OP_SLWRITE_4 = 8'(OP_SWRITE_4 + OP_LOOP);   // 0x42
-    localparam logic [7:0] OP_SLREAD_4  = 8'(OP_SREAD_4  + OP_LOOP);   // 0x7B
-    localparam logic [7:0] OP_SLWRITE_8 = 8'(OP_SWRITE_8 + OP_LOOP);   // 0x92
-    localparam logic [7:0] OP_SLREAD_8  = 8'(OP_SREAD_8  + OP_LOOP);   // 0x9B
+    localparam logic [7:0] OP_LWRITE_1  = OP_WRITE_1  + OP_LOOP;    // 0x1E
+    localparam logic [7:0] OP_LREAD_1   = OP_READ_1   + OP_LOOP;    // 0x1D
+    localparam logic [7:0] OP_LWRITE_4  = OP_WRITE_4  + OP_LOOP;    // 0x4E
+    localparam logic [7:0] OP_LREAD_4   = OP_READ_4   + OP_LOOP;    // 0x7D
+    localparam logic [7:0] OP_LWRITE_8  = OP_WRITE_8  + OP_LOOP;    // 0x9E
+    localparam logic [7:0] OP_LREAD_8   = OP_READ_8   + OP_LOOP;    // 0x9D
+    localparam logic [7:0] OP_SLWRITE_1 = OP_SWRITE_1 + OP_LOOP;    // 0x12
+    localparam logic [7:0] OP_SLREAD_1  = OP_SREAD_1  + OP_LOOP;    // 0x13
+    localparam logic [7:0] OP_SLWRITE_4 = OP_SWRITE_4 + OP_LOOP;    // 0x42
+    localparam logic [7:0] OP_SLREAD_4  = OP_SREAD_4  + OP_LOOP;    // 0x7B
+    localparam logic [7:0] OP_SLWRITE_8 = OP_SWRITE_8 + OP_LOOP;    // 0x92
+    localparam logic [7:0] OP_SLREAD_8  = OP_SREAD_8  + OP_LOOP;    // 0x9B
 
     localparam logic [31:0] LFSR_TAPS = 32'h80200003;
     localparam logic [31:0] SEED0     = 32'hFFFFFFFF;  // used for seed 0
-    localparam int          NSTAT     = 29;            // status bytes
-    localparam int          LOOP_LEN  = 4096;          // loop buffer bytes (block RAM)
+    localparam int unsigned NSTAT     = 29;            // status bytes
+    localparam int unsigned LOOP_LEN  = 4096;          // loop buffer bytes (block RAM)
     localparam int          LA        = $clog2(LOOP_LEN); // loop buffer address bits
 
     // 8 LFSR steps (one byte)
-    function automatic logic [31:0] lfsr_step8(input logic [31:0] s);
+    function automatic logic [31:0] lfsr_step8(input logic [31:0] s_in);
+        logic [31:0] s = s_in;  // a copy: Vivado warns when an input is assigned
         for (int i = 0; i < 8; i++)
             s = (s >> 1) ^ ({32{s[0]}} & LFSR_TAPS);
         return s;
@@ -327,12 +331,12 @@ module ospi_peripheral #(
         logic   addr_dly;   // address phase: set input delay
     } dec_t;
 
-    function automatic dec_t decode(input logic [7:0] op);
+    function automatic dec_t decode(input logic [7:0] opc);
         dec_t d = '{phase: SKIP, width: W1, sdr: 1'b0, src: S_TX, last_wr: 1'b0,
                     last_rd: 1'b0, pchk: 1'b0, addr_rd: 1'b0, addr_dly: 1'b0};
         // function; loopback and PRBS set neither last_wr nor last_rd (see
         // the top of this file)
-        case (op)
+        case (opc)
             OP_WRITE_1,   OP_WRITE_4,   OP_WRITE_8,
             OP_SWRITE_1,  OP_SWRITE_4,  OP_SWRITE_8:
                 begin d.phase = WR; d.last_wr = 1'b1; end
@@ -359,7 +363,7 @@ module ospi_peripheral #(
             default: ;      // SKIP
         endcase
         // data lines
-        case (op)
+        case (opc)
             OP_WRITE_4,   OP_READ_4,    OP_LWRITE_4,  OP_LREAD_4,
             OP_PW_4,      OP_PR_4,      OP_ST_4,
             OP_SWRITE_4,  OP_SREAD_4,   OP_SLWRITE_4, OP_SLREAD_4,
@@ -373,7 +377,7 @@ module ospi_peripheral #(
             default: ;      // W1
         endcase
         // SDR data
-        case (op)
+        case (opc)
             OP_SWRITE_1,  OP_SWRITE_4,  OP_SWRITE_8,
             OP_SREAD_1,   OP_SREAD_4,   OP_SREAD_8,
             OP_SLWRITE_1, OP_SLWRITE_4, OP_SLWRITE_8,

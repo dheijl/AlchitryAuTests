@@ -332,7 +332,7 @@ module tb;
         bytes_t l;
         string  head = $sformatf("%06d ", i);
         for (int k = 0; k < len - 1; k++)
-            l.push_back(k < head.len() ? u8'(head[k]) : u8'(8'h21 + (i + k) % 94));
+            l.push_back(k < head.len() ? u8'(head[k]) : u8'(33 + (i + k) % 94));   // '!'..'~'
         l.push_back(8'h0a);
         return l;
     endfunction
@@ -415,7 +415,7 @@ module tb;
 
         // (not ?: : xsim makes a 1-byte queue of a conditional between queues)
         if (n > 256)
-            wdata = prbs(32'hC0DE_0000 + i, n);
+            wdata = prbs(32'hC0DE_0000 + unsigned'(i), n);
         else
             wdata = pattern(i, n);
 
@@ -446,7 +446,7 @@ module tb;
     // loop write of more than the loop buffer holds (4096): the bytes after
     // 4096 are dropped, a loop read wraps around to address 0
     task automatic loop_wrap_round(int i, int width, int n);
-        bytes_t wdata = prbs(32'hBEEF_0000 + i, n);
+        bytes_t wdata = prbs(32'hBEEF_0000 + unsigned'(i), n);
         bytes_t want, rdata;
 
         $display("%0t: round %0d: loopback wrap, %0d line(s), %0d bytes", $time, i, width, n);
@@ -489,12 +489,6 @@ module tb;
         return (sdr_mode ? 8'h50 : 8'hC0) | u8'(width);
     endfunction
 
-    function automatic int be(bytes_t b, int off, int len);
-        int v = 0;
-        for (int k = 0; k < len; k++) v = (v << 8) | b[off + k];
-        return v;
-    endfunction
-
     int exp_xfers = 0;                  // PRBS writes so far
     int exp_badx  = 0;                  // of these with a bad byte
     u8  exp_tap[8] = '{default: 8'd12}; // IDELAY taps: IN_DELAY in alchitry_top
@@ -505,10 +499,10 @@ module tb;
         bytes_t st, want;
         ospi_read(width, 31, use_dqs, st, st_op(width));
         want = '{seed[31:24], seed[23:16], seed[15:8], seed[7:0],
-                 u8'(cnt >> 8), u8'(cnt), u8'(bad >> 8), u8'(bad),
-                 u8'(first >> 8), u8'(first), u8'(bits), 8'h5A,
-                 u8'(exp_xfers >> 24), u8'(exp_xfers >> 16), u8'(exp_xfers >> 8), u8'(exp_xfers),
-                 u8'(exp_badx >> 24), u8'(exp_badx >> 16), u8'(exp_badx >> 8), u8'(exp_badx)};
+                 cnt[15:8], cnt[7:0], bad[15:8], bad[7:0],
+                 first[15:8], first[7:0], bits[7:0], 8'h5A,
+                 exp_xfers[31:24], exp_xfers[23:16], exp_xfers[15:8], exp_xfers[7:0],
+                 exp_badx[31:24], exp_badx[23:16], exp_badx[15:8], exp_badx[7:0]};
         foreach (exp_tap[k]) want.push_back(exp_tap[k]);
         want.push_back(exp_ctap);
         want.push_back(8'hff);
@@ -537,7 +531,7 @@ module tb;
     // input delay: power-up value, set all lines, PRBS writes still clean at
     // several taps, per-line masks; then back to IN_DELAY
     task automatic delay_round(int i);
-        logic [31:0] seed = 32'hCAFE_0000 + i * 2;
+        logic [31:0] seed = 32'hCAFE_0000 + unsigned'(i) * 2;
         int taps[4] = '{0, 12, 24, 12};
         int ctaps[3] = '{12, 24, 0};    // with the data taps at 0
         $display("%0t: round %0d: input delay", $time, i);
@@ -669,7 +663,7 @@ module tb;
         // and seed 0
         for (int s = 0; s < 2; s++)
             foreach (widths[w]) begin
-                prbs_round(n, widths[w], s[0], widths[w] == 1 ? 24 : 64, 32'h1234_5678 + n * 32'h9E37_79B9);
+                prbs_round(n, widths[w], s[0], widths[w] == 1 ? 24 : 64, 32'h1234_5678 + unsigned'(n) * 32'h9E37_79B9);
                 n++;
             end
         prbs_round(n, 8, 1'b1, 196, 32'h0);
@@ -705,7 +699,7 @@ module tb;
                 n++;
                 loop_round(n, widths[w], 1'b0, widths[w] == 8 ? 257 : 33);
                 n++;
-                prbs_round(n, widths[w], 1'b0, widths[w] == 1 ? 24 : 65, 32'h5D5D_0000 + n * 32'h9E37_79B9);
+                prbs_round(n, widths[w], 1'b0, widths[w] == 1 ? 24 : 65, 32'h5D5D_0000 + unsigned'(n) * 32'h9E37_79B9);
                 n++;
             end
         end

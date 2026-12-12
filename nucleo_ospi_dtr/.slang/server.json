@@ -1,5 +1,5 @@
 {
-  "flags": "--timescale 1ns/1ps",
+  "flags": "--timescale 1ns/1ps -Wno-case-enum-explicit -Wno-empty-output-connection -Wno-port-coercion",
   "index": [
     { "dirs": ["src", "sim"] },
     { "dirs": ["/home/danny/tools/Xilinx/Vivado/2024.1/data/verilog/src/unisims"] }

@@ -366,7 +366,8 @@ class Errors:
                  replay=f"./loop_test.py -i {init} {mode}--seed {e['seed']} --only {e['idx']}"
                         f" --length {self.a.length} -n 100000 --dump")
         self.list.append(e)
-        y = re.search(r"(^|,)(y\d+)", init).group(2)
+        m = re.search(r"(^|,)(y\d+)", init)
+        y = m.group(2) if m else "y?"   # settings() always has a y<n>
         if e["mode"] == "loop":
             name, line = f"h{self.f}.txt", f"loop {e['seed']} {self.a.length} {e['idx']} {e['kind']} {y}"
         else:
