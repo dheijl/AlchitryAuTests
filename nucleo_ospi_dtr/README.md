@@ -444,6 +444,15 @@ y42..y71 (y57 recommended), every line's recommended write tap 6+ taps
 inside its window; SDR 140 reads y81..y126 at k2 (y103), writes all lines
 s0..s26.
 
+First burn-in, `./test_everything_full.sh sdr140 dtr90`
+(`burnin_20261212_151627.log`, 18 minutes, all 14 steps pass): per rate
+20M x 256 B and 1.25M x 4 KB loop transfers (5.1 GB each way, each), 5M
+PRBS reads and 5M PRBS writes, 300 serial lines, all 0 errors. Maps at
+autocal's counts: SDR 140 reads y80..y127 (y103), writes s0..s26, the same
+as `autocal_20261211_171304`; DTR 90 reads y44..y72 (y57), every
+recommended write tap 6+ taps inside its window, IO1 narrowest (s-16..s-2,
+set at s-10).
+
 Not changed, because it would change behaviour: in `alchitry_top`'s IDLE
 state a serial byte arriving in the same clk cycle as the end of a write
 without DRQ (Nucleo `t`) makes that write's echo get skipped.
