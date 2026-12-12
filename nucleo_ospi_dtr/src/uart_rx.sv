@@ -32,15 +32,18 @@ module uart_rx #(
     logic [2:0]          bit_ctr    = '0;
     logic [7:0]          saved_data = '0;
     logic                new_data_r = 1'b0;
-    logic [2:0]          rxd        = '0;   // synchroniser
+    // synchroniser; starts high like the idle line, so power-up sees no start bit
+    (* ASYNC_REG = "TRUE" *) logic [1:0] rxd_sync = '1;
+    logic                rxd_s2     = 1'b1;
     logic                rx_s;
 
-    assign rx_s     = rxd[2];
+    assign rx_s     = rxd_s2;
     assign data     = saved_data;
     assign new_data = new_data_r;
 
     always_ff @(posedge clk) begin
-        rxd        <= {rxd[1:0], rx};
+        rxd_sync   <= {rxd_sync[0], rx};
+        rxd_s2     <= rxd_sync[1];
         new_data_r <= 1'b0;
 
         case (state)
@@ -54,7 +57,8 @@ module uart_rx #(
                 ctr <= ctr + 1'b1;
                 if (ctr == CTR_HALF) begin
                     ctr   <= '0;
-                    state <= WAIT_FULL;
+                    // mid start bit: still low, else it was a glitch
+                    state <= rx_s ? IDLE : WAIT_FULL;
                 end
             end
             WAIT_FULL: begin

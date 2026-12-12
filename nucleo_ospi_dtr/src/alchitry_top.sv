@@ -103,7 +103,7 @@ module alchitry_top (
     // ------------------------------------------- IDELAY reference clock
     // The IDELAYs in ospi_peripheral need an IDELAYCTRL with a 200 MHz
     // reference clock: MMCM 100 MHz x 10 / 5.
-    logic clk200_mmcm, clk200, mmcm_fb, mmcm_locked;
+    logic clk200_mmcm, clk200, mmcm_fb, mmcm_locked, idelay_rdy;
 
     MMCME2_BASE #(
         .CLKIN1_PERIOD(10.0), .CLKFBOUT_MULT_F(10.0), .CLKOUT0_DIVIDE_F(5.0)
@@ -116,10 +116,10 @@ module alchitry_top (
 
     BUFG refclk_bufg (.I(clk200_mmcm), .O(clk200));
 
-    IDELAYCTRL idelayctrl (.REFCLK(clk200), .RST(!mmcm_locked), .RDY());
+    IDELAYCTRL idelayctrl (.REFCLK(clk200), .RST(!mmcm_locked), .RDY(idelay_rdy));
 
     ospi_peripheral #(.DUMMY(DUMMY), .IN_DELAY(IN_DELAY), .CLK_DELAY(CLK_DELAY)) ospi (
-        .clk(clk),
+        .clk(clk), .idelay_rdy(idelay_rdy),
         .sck(sck), .ncs(ncs), .io(io), .dqs(dqs),
         .tx_we(tx_we), .tx_waddr(tx_len), .tx_wdata(rx_data), .tx_len(tx_len),
         .rx_raddr(rx_raddr[7:0]), .rx_rdata(rx_rdata),

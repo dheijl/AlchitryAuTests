@@ -636,7 +636,8 @@ module tb;
         automatic int widths[3] = '{1, 4, 8};
         #200 rst_n = 1'b1;
         #1000 monitor_on = 1'b1;
-        #2000;                          // the power-up IDELAY load (2.55 us)
+        wait (dut.ospi.dly_init[8]);    // the power-up IDELAY load (2.55 us after RDY)
+        #100;
         delay_round(n);
         n++;
         for (int s = 0; s < 2; s++)

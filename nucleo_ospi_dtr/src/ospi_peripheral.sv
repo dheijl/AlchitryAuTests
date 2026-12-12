@@ -198,6 +198,7 @@ module ospi_peripheral #(
     parameter int CLK_DELAY = 0         // IDELAY taps on CLK at power-up, 0..31
 ) (
     input  wire        clk,             // system clock (buffer access)
+    input  wire        idelay_rdy,      // IDELAYCTRL RDY (asynchronous): the power-up tap load waits for it
     // OCTOSPI pins
     input  wire        sck,             // CLK, a clock-capable pin
     input  wire        ncs,             // chip select, active low
@@ -265,6 +266,19 @@ module ospi_peripheral #(
     localparam logic [7:0] OP_SST_1    = 8'h51; // status read
     localparam logic [7:0] OP_SST_4    = 8'h54;
     localparam logic [7:0] OP_SST_8    = 8'h58;
+    // loopback: opcode + OP_LOOP
+    localparam logic [7:0] OP_LWRITE_1  = 8'(OP_WRITE_1  + OP_LOOP);   // 0x1E
+    localparam logic [7:0] OP_LREAD_1   = 8'(OP_READ_1   + OP_LOOP);   // 0x1D
+    localparam logic [7:0] OP_LWRITE_4  = 8'(OP_WRITE_4  + OP_LOOP);   // 0x4E
+    localparam logic [7:0] OP_LREAD_4   = 8'(OP_READ_4   + OP_LOOP);   // 0x7D
+    localparam logic [7:0] OP_LWRITE_8  = 8'(OP_WRITE_8  + OP_LOOP);   // 0x9E
+    localparam logic [7:0] OP_LREAD_8   = 8'(OP_READ_8   + OP_LOOP);   // 0x9D
+    localparam logic [7:0] OP_SLWRITE_1 = 8'(OP_SWRITE_1 + OP_LOOP);   // 0x12
+    localparam logic [7:0] OP_SLREAD_1  = 8'(OP_SREAD_1  + OP_LOOP);   // 0x13
+    localparam logic [7:0] OP_SLWRITE_4 = 8'(OP_SWRITE_4 + OP_LOOP);   // 0x42
+    localparam logic [7:0] OP_SLREAD_4  = 8'(OP_SREAD_4  + OP_LOOP);   // 0x7B
+    localparam logic [7:0] OP_SLWRITE_8 = 8'(OP_SWRITE_8 + OP_LOOP);   // 0x92
+    localparam logic [7:0] OP_SLREAD_8  = 8'(OP_SREAD_8  + OP_LOOP);   // 0x9B
 
     localparam logic [31:0] LFSR_TAPS = 32'h80200003;
     localparam logic [31:0] SEED0     = 32'hFFFFFFFF;  // used for seed 0
@@ -298,6 +312,79 @@ module ospi_peripheral #(
         WR,         // write data
         SKIP        // unknown opcode: ignore the rest
     } phase_t;
+
+    // what an opcode does (decoded at f_8, see DECODE below)
+    typedef struct packed {
+        phase_t phase;      // the phase after DECODE
+        width_t width;
+        logic   sdr;        // SDR data
+        src_t   src;        // read data source
+        logic   last_wr;    // a write the system side echoes
+        logic   last_rd;    // a read of the transmit buffer
+        logic   pchk;       // PRBS write: check the data
+        logic   addr_rd;    // address phase, then a read
+        logic   addr_dly;   // address phase: set input delay
+    } dec_t;
+
+    function automatic dec_t decode(input logic [7:0] op);
+        dec_t d = '{phase: SKIP, width: W1, sdr: 1'b0, src: S_TX, last_wr: 1'b0,
+                    last_rd: 1'b0, pchk: 1'b0, addr_rd: 1'b0, addr_dly: 1'b0};
+        // function; loopback and PRBS set neither last_wr nor last_rd (see
+        // the top of this file)
+        case (op)
+            OP_WRITE_1,   OP_WRITE_4,   OP_WRITE_8,
+            OP_SWRITE_1,  OP_SWRITE_4,  OP_SWRITE_8:
+                begin d.phase = WR; d.last_wr = 1'b1; end
+            OP_LWRITE_1,  OP_LWRITE_4,  OP_LWRITE_8,
+            OP_SLWRITE_1, OP_SLWRITE_4, OP_SLWRITE_8:
+                d.phase = WR;
+            OP_READ_1,    OP_READ_4,    OP_READ_8,
+            OP_SREAD_1,   OP_SREAD_4,   OP_SREAD_8:
+                begin d.phase = DUMMY_CYC; d.last_rd = 1'b1; end
+            OP_LREAD_1,   OP_LREAD_4,   OP_LREAD_8,
+            OP_SLREAD_1,  OP_SLREAD_4,  OP_SLREAD_8:
+                begin d.phase = DUMMY_CYC; d.src = S_LOOP; end
+            OP_PW_1,      OP_PW_4,      OP_PW_8,
+            OP_SPW_1,     OP_SPW_4,     OP_SPW_8:
+                begin d.phase = ADDR; d.pchk = 1'b1; end
+            OP_PR_1,      OP_PR_4,      OP_PR_8,
+            OP_SPR_1,     OP_SPR_4,     OP_SPR_8:
+                begin d.phase = ADDR; d.addr_rd = 1'b1; d.src = S_PRBS; end
+            OP_ST_1,      OP_ST_4,      OP_ST_8,
+            OP_SST_1,     OP_SST_4,     OP_SST_8:
+                begin d.phase = DUMMY_CYC; d.src = S_STAT; end
+            OP_DLY:
+                begin d.phase = ADDR; d.addr_dly = 1'b1; end
+            default: ;      // SKIP
+        endcase
+        // data lines
+        case (op)
+            OP_WRITE_4,   OP_READ_4,    OP_LWRITE_4,  OP_LREAD_4,
+            OP_PW_4,      OP_PR_4,      OP_ST_4,
+            OP_SWRITE_4,  OP_SREAD_4,   OP_SLWRITE_4, OP_SLREAD_4,
+            OP_SPW_4,     OP_SPR_4,     OP_SST_4:
+                d.width = W4;
+            OP_WRITE_8,   OP_READ_8,    OP_LWRITE_8,  OP_LREAD_8,
+            OP_PW_8,      OP_PR_8,      OP_ST_8,
+            OP_SWRITE_8,  OP_SREAD_8,   OP_SLWRITE_8, OP_SLREAD_8,
+            OP_SPW_8,     OP_SPR_8,     OP_SST_8:
+                d.width = W8;
+            default: ;      // W1
+        endcase
+        // SDR data
+        case (op)
+            OP_SWRITE_1,  OP_SWRITE_4,  OP_SWRITE_8,
+            OP_SREAD_1,   OP_SREAD_4,   OP_SREAD_8,
+            OP_SLWRITE_1, OP_SLWRITE_4, OP_SLWRITE_8,
+            OP_SLREAD_1,  OP_SLREAD_4,  OP_SLREAD_8,
+            OP_SPW_1,     OP_SPW_4,     OP_SPW_8,
+            OP_SPR_1,     OP_SPR_4,     OP_SPR_8,
+            OP_SST_1,     OP_SST_4,     OP_SST_8:
+                d.sdr = 1'b1;
+            default: ;
+        endcase
+        return d;
+    endfunction
 
     // ------------------------------------------------------- NCS filter
     // As in ../../nucleo_ospi: IO2 (T7) and NCS (T8) are the two halves of
@@ -333,15 +420,17 @@ module ospi_peripheral #(
     // high (CLK stopped, so dly_tap and dly_mask are stable) the IDELAYs of
     // the lines in dly_mask (or CLK, with dly_clk) load dly_tap. At
     // power-up the lines load IN_DELAY, CLK CLK_DELAY (VAR_LOAD ignores
-    // IDELAY_VALUE).
+    // IDELAY_VALUE), 255 clk cycles after the IDELAYCTRL reports RDY (the
+    // MMCM that makes its reference clock can take up to ~100 us to lock).
     logic [4:0] dly_tap  = 5'(IN_DELAY);    // SCK domain
     logic [7:0] dly_mask = '0;              // as received, 0 = all lines
     logic       dly_clk  = 1'b0;
     logic       dly_req  = 1'b0;
 
     (* ASYNC_REG = "TRUE" *) logic [1:0] dly_req_sync = '0;
+    (* ASYNC_REG = "TRUE" *) logic [1:0] rdy_sync     = '0;
     logic       dly_ack  = 1'b0;            // the last dly_req handled
-    logic [8:0] dly_init = '0;              // power-up load at 255 (2.55 us, after GSR)
+    logic [8:0] dly_init = '0;              // power-up load at 255 (2.55 us after RDY)
     logic [7:0] dly_ld   = '0;              // load these lines' IDELAYs
     logic [4:0] dly_cin  = 5'(IN_DELAY);
     logic [4:0] dly_cout [8];               // tap per line, from the IDELAYs
@@ -351,9 +440,10 @@ module ospi_peripheral #(
 
     always_ff @(posedge clk) begin
         dly_req_sync <= {dly_req_sync[0], dly_req};
+        rdy_sync     <= {rdy_sync[0], idelay_rdy};
         dly_ld       <= '0;
         ckd_ld       <= 1'b0;
-        if (!dly_init[8])
+        if (!dly_init[8] && rdy_sync[1])
             dly_init <= dly_init + 9'd1;
         if (dly_init == 9'd255) begin
             dly_ld   <= '1;
@@ -407,7 +497,7 @@ module ospi_peripheral #(
     logic [7:0] in_f;               // IDDR Q2: sample of the falling edge before it
     logic [7:0] out_a, out_b;       // read data: sent from the next falling / rising edge
     logic [7:0] oe_d;               // drive the pin from the next falling edge
-    (* keep = "true" *) logic [7:0] t_q = '1;   // tristate registers, 1 = high impedance
+    (* equivalent_register_removal = "no" *) logic [7:0] t_q = '1;   // tristate registers, 1 = high impedance
 
     for (genvar i = 0; i < 8; i++) begin : g_io
         IOBUF io_buf (.I(io_out[i]), .T(t_q[i]), .O(io_in[i]), .IO(io[i]));
@@ -444,7 +534,7 @@ module ospi_peripheral #(
     logic dqs_out;
     logic dqs_a, dqs_b;
     logic dqs_oe_d;
-    (* keep = "true" *) logic dqs_t = 1'b1;
+    (* equivalent_register_removal = "no" *) logic dqs_t = 1'b1;
 
     OBUFT dqs_buf (.I(dqs_out), .T(dqs_t), .O(dqs));
 
@@ -560,6 +650,9 @@ module ospi_peripheral #(
 
     logic [7:0] op;                 // the instruction bits, at f_7 all 8
     assign op = {ishift[6:0], in_r[0]};
+
+    dec_t dec;                      // the opcode stored at f_7, decoded (used at f_8)
+    assign dec = decode(ishift);
 
     logic [31:0] seed;              // the address, complete at f_39
     assign seed = {ashift, in_r[0]};
@@ -747,60 +840,16 @@ module ospi_peripheral #(
                     // f_8 is the first dummy cycle: DUMMY - 2 left from f_9
                     dcnt   <= 4'(DUMMY - 2);
                     dbg_op <= ishift;   // DEBUG
-                    phase  <= SKIP;
-                    src    <= S_TX;
-                    pchk   <= 1'b0;
-                    addr_dly <= 1'b0;
-                    sdr    <= 1'b0;
-                    case (ishift)
-                        OP_WRITE_1: begin phase <= WR;        width <= W1; last_wr <= 1'b1; end
-                        OP_WRITE_4: begin phase <= WR;        width <= W4; last_wr <= 1'b1; end
-                        OP_WRITE_8: begin phase <= WR;        width <= W8; last_wr <= 1'b1; end
-                        OP_READ_1:  begin phase <= DUMMY_CYC; width <= W1; last_rd <= 1'b1; end
-                        OP_READ_4:  begin phase <= DUMMY_CYC; width <= W4; last_rd <= 1'b1; end
-                        OP_READ_8:  begin phase <= DUMMY_CYC; width <= W8; last_rd <= 1'b1; end
-                        // loopback: no last_wr / last_rd, see the top of this file
-                        OP_WRITE_1 + OP_LOOP: begin phase <= WR;        width <= W1; end
-                        OP_WRITE_4 + OP_LOOP: begin phase <= WR;        width <= W4; end
-                        OP_WRITE_8 + OP_LOOP: begin phase <= WR;        width <= W8; end
-                        OP_READ_1 + OP_LOOP:  begin phase <= DUMMY_CYC; width <= W1; src <= S_LOOP; end
-                        OP_READ_4 + OP_LOOP:  begin phase <= DUMMY_CYC; width <= W4; src <= S_LOOP; end
-                        OP_READ_8 + OP_LOOP:  begin phase <= DUMMY_CYC; width <= W8; src <= S_LOOP; end
-                        // PRBS: the seed first; no last_wr / last_rd either
-                        OP_PW_1: begin phase <= ADDR; width <= W1; addr_rd <= 1'b0; pchk <= 1'b1; end
-                        OP_PW_4: begin phase <= ADDR; width <= W4; addr_rd <= 1'b0; pchk <= 1'b1; end
-                        OP_PW_8: begin phase <= ADDR; width <= W8; addr_rd <= 1'b0; pchk <= 1'b1; end
-                        OP_PR_1: begin phase <= ADDR; width <= W1; addr_rd <= 1'b1; src <= S_PRBS; end
-                        OP_PR_4: begin phase <= ADDR; width <= W4; addr_rd <= 1'b1; src <= S_PRBS; end
-                        OP_PR_8: begin phase <= ADDR; width <= W8; addr_rd <= 1'b1; src <= S_PRBS; end
-                        OP_ST_1: begin phase <= DUMMY_CYC; width <= W1; src <= S_STAT; end
-                        OP_ST_4: begin phase <= DUMMY_CYC; width <= W4; src <= S_STAT; end
-                        OP_ST_8: begin phase <= DUMMY_CYC; width <= W8; src <= S_STAT; end
-                        OP_DLY:  begin phase <= ADDR; addr_dly <= 1'b1; end
-                        // SDR data: the same, with sdr set
-                        OP_SWRITE_1: begin phase <= WR;        width <= W1; sdr <= 1'b1; last_wr <= 1'b1; end
-                        OP_SWRITE_4: begin phase <= WR;        width <= W4; sdr <= 1'b1; last_wr <= 1'b1; end
-                        OP_SWRITE_8: begin phase <= WR;        width <= W8; sdr <= 1'b1; last_wr <= 1'b1; end
-                        OP_SREAD_1:  begin phase <= DUMMY_CYC; width <= W1; sdr <= 1'b1; last_rd <= 1'b1; end
-                        OP_SREAD_4:  begin phase <= DUMMY_CYC; width <= W4; sdr <= 1'b1; last_rd <= 1'b1; end
-                        OP_SREAD_8:  begin phase <= DUMMY_CYC; width <= W8; sdr <= 1'b1; last_rd <= 1'b1; end
-                        OP_SWRITE_1 + OP_LOOP: begin phase <= WR;        width <= W1; sdr <= 1'b1; end
-                        OP_SWRITE_4 + OP_LOOP: begin phase <= WR;        width <= W4; sdr <= 1'b1; end
-                        OP_SWRITE_8 + OP_LOOP: begin phase <= WR;        width <= W8; sdr <= 1'b1; end
-                        OP_SREAD_1 + OP_LOOP:  begin phase <= DUMMY_CYC; width <= W1; sdr <= 1'b1; src <= S_LOOP; end
-                        OP_SREAD_4 + OP_LOOP:  begin phase <= DUMMY_CYC; width <= W4; sdr <= 1'b1; src <= S_LOOP; end
-                        OP_SREAD_8 + OP_LOOP:  begin phase <= DUMMY_CYC; width <= W8; sdr <= 1'b1; src <= S_LOOP; end
-                        OP_SPW_1: begin phase <= ADDR; width <= W1; sdr <= 1'b1; addr_rd <= 1'b0; pchk <= 1'b1; end
-                        OP_SPW_4: begin phase <= ADDR; width <= W4; sdr <= 1'b1; addr_rd <= 1'b0; pchk <= 1'b1; end
-                        OP_SPW_8: begin phase <= ADDR; width <= W8; sdr <= 1'b1; addr_rd <= 1'b0; pchk <= 1'b1; end
-                        OP_SPR_1: begin phase <= ADDR; width <= W1; sdr <= 1'b1; addr_rd <= 1'b1; src <= S_PRBS; end
-                        OP_SPR_4: begin phase <= ADDR; width <= W4; sdr <= 1'b1; addr_rd <= 1'b1; src <= S_PRBS; end
-                        OP_SPR_8: begin phase <= ADDR; width <= W8; sdr <= 1'b1; addr_rd <= 1'b1; src <= S_PRBS; end
-                        OP_SST_1: begin phase <= DUMMY_CYC; width <= W1; sdr <= 1'b1; src <= S_STAT; end
-                        OP_SST_4: begin phase <= DUMMY_CYC; width <= W4; sdr <= 1'b1; src <= S_STAT; end
-                        OP_SST_8: begin phase <= DUMMY_CYC; width <= W8; sdr <= 1'b1; src <= S_STAT; end
-                        default: ;
-                    endcase
+                    // last_wr / last_rd were cleared at f_0
+                    phase    <= dec.phase;
+                    width    <= dec.width;
+                    sdr      <= dec.sdr;
+                    src      <= dec.src;
+                    last_wr  <= dec.last_wr;
+                    last_rd  <= dec.last_rd;
+                    pchk     <= dec.pchk;
+                    addr_rd  <= dec.addr_rd;
+                    addr_dly <= dec.addr_dly;
                 end
                 ADDR: begin
                     ashift <= seed[30:0];
