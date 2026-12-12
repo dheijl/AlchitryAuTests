@@ -221,7 +221,8 @@ module ospi_peripheral #(
     output logic [7:0] dbg_op = 8'hA5,
     // the phase of the transaction now: {write, read, address, command}, at
     // most one set, all 0 while NCS is high. Combinational from the SCK
-    // domain and the NCS pin: for LEDs only, after a synchroniser
+    // domain and the NCS pin, not registered, so a synchroniser can catch
+    // a glitch where the inputs change: for LEDs only, never for logic
     output wire  [3:0] dbg_phase
 );
 
@@ -794,6 +795,15 @@ module ospi_peripheral #(
         end
     end
 
+    // Strobes for the blocks below that run beside the phase machine
+    logic seed_done;                // f_39 of an address phase: the seed is complete
+    logic pw_start;                 // f_39 of a PRBS write: new statistics
+    logic pw_close;                 // f_1: count the PRBS write that ended before this transaction
+    assign seed_done = !fresh && phase == ADDR && acnt == 5'd31;
+    assign pw_start  = seed_done && !addr_rd && !addr_dly;
+    assign pw_close  = !fresh && phase == INSTR && ibit == 3'd1 && pw_pend;
+
+    // phase machine
     always_ff @(negedge sck_fab) begin
         d0_prev <= in_r;
         if (fresh) begin
@@ -806,22 +816,9 @@ module ospi_peripheral #(
             last_rd  <= 1'b0;
             last_wr  <= 1'b0;
         end else begin
-            // f_40 of a PRBS read or write: nothing else changes the LFSR
-            // here (no write data yet, a read's first load comes later)
-            if (lfsr_ld) begin
-                lfsr_ld <= 1'b0;
-                lfsr    <= last_seed == '0 ? SEED0 : last_seed;
-            end
+            lfsr_ld <= 1'b0;    // set for one edge, at f_39 (the LFSR loads at f_40)
             case (phase)
                 INSTR: begin
-                    // f_1: count the PRBS write that ended before this
-                    // transaction (its last byte was counted at f_0)
-                    if (ibit == 3'd1 && pw_pend) begin
-                        pw_pend  <= 1'b0;
-                        pw_xfers <= pw_xfers + 32'd1;
-                        if (pw_bad != '0)
-                            pw_badx <= pw_badx + 32'd1;
-                    end
                     // at f_7 this stores the whole opcode: decoded at f_8,
                     // a full period later (see the top of this file)
                     ishift <= op;
@@ -854,7 +851,7 @@ module ospi_peripheral #(
                 ADDR: begin
                     ashift <= seed[30:0];
                     acnt   <= acnt + 5'd1;
-                    if (acnt == 5'd31) begin
+                    if (seed_done) begin
                         // f_39: the seed is complete. It is only stored
                         // here (a full period before it is used, see the
                         // top of this file); sl still has INSTR's value.
@@ -873,14 +870,6 @@ module ospi_peripheral #(
                             last_seed <= seed;
                             lfsr_ld   <= 1'b1;
                             phase     <= addr_rd ? DUMMY_CYC : WR;
-                        end
-                        // a PRBS write starts: new statistics
-                        if (!addr_rd && !addr_dly) begin
-                            pw_pend  <= 1'b1;
-                            pw_cnt   <= '0;
-                            pw_bad   <= '0;
-                            pw_first <= 16'hffff;
-                            pw_bits  <= '0;
                         end
                     end
                 end
@@ -904,23 +893,54 @@ module ospi_peripheral #(
                         sl  <= last_sl ? 3'd0 : sl + 3'd1;
                         if (rx_we)
                             rx_cnt <= rx_cnt + (w2 ? 13'd2 : 13'd1);
-                        if (pchk && byte_done)
-                            lfsr <= w2 ? l16 : l8;
                     end
                 default: ;  // SKIP
             endcase
+        end
+    end
 
-            if (load) begin
-                rd_b0   <= src_b0;
-                rd_b1   <= src_b1;
-                if (src == S_PRBS)
-                    lfsr <= w2 ? l16 : l8;
-            end
+    // read data: load the next byte(s) (see load above)
+    always_ff @(negedge sck_fab) begin
+        if (!fresh && load) begin
+            rd_b0 <= src_b0;
+            rd_b1 <= src_b1;
         end
         rd_addr <= rd_addr_nx;  // 0 at f_0
+    end
 
-        // PRBS write check, stage 1: register the compare (byte_done is 0
-        // at f_0)
+    // LFSR: loaded from the seed at f_40, then one step per byte a PRBS
+    // write checks or a PRBS read loads. At most one of these at an edge
+    // (f_40 has no write data yet, a read's first load comes later).
+    always_ff @(negedge sck_fab)
+        if (!fresh) begin
+            if (lfsr_ld)
+                lfsr <= last_seed == '0 ? SEED0 : last_seed;
+            if (pchk && byte_done)
+                lfsr <= w2 ? l16 : l8;
+            if (load && src == S_PRBS)
+                lfsr <= w2 ? l16 : l8;
+        end
+
+    // PRBS write statistics
+    always_ff @(negedge sck_fab) begin
+        // f_1: count the PRBS write that ended before this transaction (its
+        // last byte was counted at f_0)
+        if (pw_close) begin
+            pw_pend  <= 1'b0;
+            pw_xfers <= pw_xfers + 32'd1;
+            if (pw_bad != '0)
+                pw_badx <= pw_badx + 32'd1;
+        end
+        // f_39: a PRBS write starts
+        if (pw_start) begin
+            pw_pend  <= 1'b1;
+            pw_cnt   <= '0;
+            pw_bad   <= '0;
+            pw_first <= 16'hffff;
+            pw_bits  <= '0;
+        end
+
+        // check, stage 1: register the compare (byte_done is 0 at f_0)
         cq_v  <= pchk && byte_done;
         cq_d0 <= diff0;
         cq_d1 <= diff1;
@@ -959,6 +979,7 @@ module ospi_peripheral #(
     always_comb begin
         out_a = 8'hff;
         out_b = 8'hff;
+        oe_d  = 8'h00;
         case (width)
             W8: begin
                 out_a = rd_b0;
@@ -1012,6 +1033,34 @@ module ospi_peripheral #(
     assign dqs_oe_d = drive;
     assign dqs_a    = !fresh && phase == RD;
     assign dqs_b    = 1'b0;
+
+    // ------------------------------------------------------ assertions
+    // Simulation only (Vivado synthesis defines SYNTHESIS).
+`ifndef SYNTHESIS
+    // NCS high: no pin driven
+    a_hiz: assert property (@(posedge clk) ncs_end |-> t_q == '1 && dqs_t)
+        else $error("pins driven with NCS high: t_q %b dqs_t %b", t_q, dqs_t);
+    // the loop buffer counter never passes its size
+    a_rxcnt: assert property (@(negedge sck_fab) rx_cnt <= 13'(LOOP_LEN))
+        else $error("rx_cnt %0d > LOOP_LEN", rx_cnt);
+    // within a transaction a data phase only ends with NCS (!fresh: not at
+    // f_0, where phase still has the previous transaction's value)
+    a_wr: assert property (@(negedge sck_fab)
+                           !fresh && phase == WR |=> phase == WR)
+        else $error("left WR within a transaction");
+    a_rd: assert property (@(negedge sck_fab)
+                           !fresh && phase == RD |=> phase == RD)
+        else $error("left RD within a transaction");
+    a_skip: assert property (@(negedge sck_fab)
+                             !fresh && phase == SKIP |=> phase == SKIP)
+        else $error("left SKIP within a transaction");
+    a_dummy: assert property (@(negedge sck_fab)
+                              !fresh && phase == DUMMY_CYC |=> phase inside {DUMMY_CYC, RD})
+        else $error("left DUMMY_CYC for %0d", phase);
+    // only reads drive the bus
+    a_drive: assert property (@(negedge sck_fab) oe_d != '0 |-> phase inside {DUMMY_CYC, RD})
+        else $error("oe_d %b in phase %0d", oe_d, phase);
+`endif
 
 endmodule
 

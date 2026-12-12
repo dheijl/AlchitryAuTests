@@ -139,6 +139,13 @@ set_multicycle_path -hold  1 -from [get_cells {ospi/t_q_reg[*] ospi/dqs_t_reg}] 
 
 # NCS is asynchronous: it sets `fresh`, puts the IO pins in high impedance
 # and is synchronised into clk_0. The protocol gives it plenty of margin.
+# Assumption (not timed, because of these false paths): NCS falling releases
+# the asynchronous set of `fresh`, t_q, dqs_t and the ODDRs (ncs_end), and
+# that release must meet the recovery time before f_0, the first falling
+# CLK edge that uses `fresh`. f_0 is at least half a CLK period after c_0,
+# which follows NCS low, so a controller that starts CLK after NCS is low
+# (as the OCTOSPI does) always meets it. NCS rising (ncs_end set) only
+# happens with CLK stopped.
 set_false_path -from [get_ports ncs]
 # ncs_hi (the NCS glitch filter) only changes while NCS itself keeps the
 # preset where it is, or while CLK is stopped (ospi_peripheral.sv).
