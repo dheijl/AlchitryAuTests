@@ -1355,6 +1355,16 @@ random loop transfers per rate (4.1 GB each way, as many bytes as
 - The printed MB/s is about half the bus rate because of the firmware's
   fixed work per transfer (~94-103 us in total): fill 11 us, write pre
   13 us, read post 8 us, check 6 us (`STEPS:` line).
+- **Firmware with 64-bit copies / zeroing / compare (2026-12-13)**
+  (Nucleo_OSPI_DTR README, "64-bit accesses"): 4 KB loop transfer at DTR
+  90 MHz 94.0 -> 84.3 us (`loop_test.py` 87 -> 96.5 MB/s), SDR 140 MHz
+  106.8 -> 99.6 us; write pre 9.3, read post 7.7, check 4.8, command etc.
+  (with the loop read's zeroing) 7.8 -> 3.8 us. `test_everything.sh`
+  passes all 14 steps,
+  calibration maps as on 2026-12-12 (DTR 90 reads `y43..y71`, SDR 140
+  `y77..y128`, writes `s0..s26`), so bus timing is unaffected. SDR writes
+  (1 padding byte) got the shift-merge copy afterwards: SDR 140 4 KB loop
+  write pre 11.8 -> 9.6 us, total 97.4 us (83.6 MB/s), 0 bad.
 
 ### Write calibration (2026-12-07)
 

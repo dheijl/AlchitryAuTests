@@ -1,0 +1,18 @@
+== u3 read
+Nucleo setup: f80 s0 l8 q1 k1 y60 u3 b2 x32 a2 j11 i1:9 i0:2 i12:4 i16:50 i4:a0
+Nucleo CLK: requested 80 MHz, kernel clock 160.000 MHz / 2 = 80.000 MHz
+Nucleo Bus: 8 line(s) DTR, 8 dummy cycles, DQS on, delay block y60 k1 (tap 1, unit 59, not calibrated), warmup 196 bytes, write fox, fill MDMA, quiet wait (burst SRAM+DR, read request 32 bytes, write tail CPU head)
+Nucleo LOOP: 100000 transfers of 4096 bytes, seed 1, 8 line(s) DTR, mode PRBS read
+13828/100000 transfers, 0 bad, 13,828/s, 56.64 MB/s  27669/100000 transfers, 0 bad, 13,834/s, 56.67 MB/s  41510/100000 transfers, 0 bad, 13,837/s, 56.67 MB/s  55352/100000 transfers, 0 bad, 13,838/s, 56.68 MB/s  69194/100000 transfers, 0 bad, 13,839/s, 56.68 MB/s  83036/100000 transfers, 0 bad, 13,839/s, 56.69 MB/s  96878/100000 transfers, 0 bad, 13,840/s, 56.69 MB/s  Nucleo TIME: write none; read 100000 ideal 25800 ns, excess min/avg/max 796/927/1156 ns          
+Nucleo STEPS: avg per transfer, ns: total 72221 = fill 0 + clear 1683 + bus 36281 + check 33972 + status 0 + other 281; bus = command etc. 1134; read pre 654 phase 26727 post 7761          
+100000/100000 transfers, 0 bad, 13,808/s, 56.56 MB/s  
+100000/100000 transfers OK, 409,600,000 bytes read in 7.2 s
+== u3 write
+Nucleo setup: f80 s0 l8 q1 k1 y60 u3 b2 x32 a2 j11 i1:9 i0:2 i12:4 i16:50 i4:a0
+Nucleo CLK: requested 80 MHz, kernel clock 160.000 MHz / 2 = 80.000 MHz
+Nucleo Bus: 8 line(s) DTR, 8 dummy cycles, DQS on, delay block y60 k1 (tap 1, unit 59, not calibrated), warmup 196 bytes, write fox, fill MDMA, quiet wait (burst SRAM+DR, read request 32 bytes, write tail CPU head)
+Nucleo LOOP: 100000 transfers of 4096 bytes, seed 1, 8 line(s) DTR, mode PRBS write
+13712/100000 transfers, 0 bad, 13,712/s, 56.16 MB/s  27411/100000 transfers, 0 bad, 13,706/s, 56.14 MB/s  41115/100000 transfers, 0 bad, 13,705/s, 56.14 MB/s  54820/100000 transfers, 0 bad, 13,705/s, 56.14 MB/s  68525/100000 transfers, 0 bad, 13,705/s, 56.14 MB/s  82229/100000 transfers, 0 bad, 13,705/s, 56.13 MB/s  95934/100000 transfers, 0 bad, 13,705/s, 56.14 MB/s  Nucleo TIME: write 100000 ideal 25710 ns, excess min/avg/max 645/700/1210 ns; read none          
+Nucleo STEPS: avg per transfer, ns: total 72936 = fill 30749 + clear 0 + bus 39449 + check 0 + status 2465 + other 270; bus = command etc. 1056; write pre 11807 phase 26410 post 170          
+100000/100000 transfers, 0 bad, 13,671/s, 55.99 MB/s  
+100000/100000 transfers OK, 409,600,000 bytes written in 7.3 s
