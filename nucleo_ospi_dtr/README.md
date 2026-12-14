@@ -12,6 +12,13 @@ a line typed (or sent by `serial_test.py`) raises DRQ, the Nucleo reads it
 back (196 bytes: the line, then 0xFF filler) and writes its "quick brown fox"
 text, which the Au echoes to the serial port.
 
+DRQ is a leftover of that original serial demo (it goes back to the
+`teensy_spi` and `nucleo_spi` projects). The actual DTR work (loop tests,
+PRBS, the calibrations, burn-in) doesn't use it: those transfers are
+started by the Nucleo and never raise DRQ. It is kept for `serial_test.py`
+(step 4 of `test_everything.sh`), the DRQ checks in `sim/tb_top.sv` and the
+Nucleo's default wait loop (DRQ or a `t` command).
+
 ![NUCLEO-H723ZG wired to the Alchitry Au](docs/nucleo_ospi_dtr.jpg)
 
 The test setup: the NUCLEO-H723ZG (left) wired to the Alchitry Au with a
